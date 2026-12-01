@@ -596,7 +596,33 @@ i.bgbar-default { background: transparent !important; border: 1px solid var(--cn
   [data-content-type="callout"], [data-content-type="image"], [data-content-type="table"], .cn-file-row, .cn-card, blockquote { break-inside: avoid; }
   .cn-file-badge, .cn-callout { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   a { color: inherit; }
+
+  /* ---- clean paper layout ---- */
+  .cn-rowprops, .cn-page-add, .cn-add-prop { display: none !important; }
+  html, body { font-size: 11pt; }
+  .cn-page-icon { font-size: 30px !important; width: auto !important; height: auto !important; margin: 0 0 4px !important; padding: 0 !important; line-height: 1 !important; }
+  .cn-title { font-size: 26pt !important; line-height: 1.2; font-weight: 700; margin: 0 0 6mm !important; padding: 0 0 4mm !important; border-bottom: 1.5px solid #37352f; overflow: hidden !important; resize: none; }
+  .cn-editor { line-height: 1.55; }
+  .cn-editor .bn-block-outer { break-inside: auto; orphans: 3; widows: 3; }
+  .cn-editor [data-content-type="heading"] { margin-top: 1.1em; margin-bottom: .25em; break-after: avoid; }
+  .cn-editor [data-content-type="heading"][data-level="1"], .cn-editor [data-content-type="heading"]:not([data-level]) { --level: 17pt; padding-bottom: 3px; border-bottom: 1px solid rgba(55,53,47,.18); }
+  .cn-editor [data-content-type="heading"][data-level="2"] { --level: 14pt; }
+  .cn-editor [data-content-type="heading"][data-level="3"] { --level: 12pt; }
+  /* inline code: neutral grey on paper, no red */
+  .bn-inline-content code, .cn-editor code { color: #37352f !important; background: #efefed !important; border: 1px solid #e0dfdc; border-radius: 3px; padding: 0 .3em; font-size: .88em; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  [data-content-type="codeBlock"] { border: 1px solid #deddd9; border-radius: 4px; padding: 3mm 4mm; font-size: 9.5pt; }
+  [data-content-type="codeBlock"] code { border: 0 !important; background: none !important; padding: 0 !important; }
+  /* no spell-check / grammar underlines, no editor chrome */
+  ::highlight(cn-spell), ::highlight(cn-gram), ::highlight(cn-gram-cur) { background: none; text-decoration: none; color: inherit; }
+  .bn-side-menu, .cn-side-backdrop, .cn-bsel, .cn-marquee, .cn-chat-fab, .cn-edit-fab, .cn-ai-fab, #tabbar { display: none !important; }
+  table { border-collapse: collapse; }
+  [data-content-type="table"] td, [data-content-type="table"] th { border: 1px solid #cfcdc8 !important; padding: 4px 8px; }
+  [data-content-type="table"] th { background: #f1f1ef; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  [data-content-type="table"] tr { break-inside: avoid; }
+  img, svg { max-width: 100%; }
+  blockquote { border-left: 3px solid #cfcdc8 !important; color: #55534e; }
 }
+@page { size: A4; margin: 18mm 18mm 20mm; }
 
 .cn-editor-error { margin: 24px 54px; padding: 14px 16px; border-radius: 8px; background: var(--cn-bg-2); color: var(--cn-fg-2); font-size: 14px; }
 
