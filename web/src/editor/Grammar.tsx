@@ -12,6 +12,10 @@ export type GIssue = Issue & { blockId: string; idx: number };
 type Seg = { el: HTMLElement; blockId: string; idx: number };
 
 const DICT_KEY = "carnet:dict";
+const AUTO_KEY = "carnet:spell-auto";
+/** Live checking (underline while typing, right-click for corrections). On unless switched off in the page menu. */
+export const getSpellAuto = () => localStorage.getItem(AUTO_KEY) !== "0";
+export const setSpellAuto = (v: boolean) => { localStorage.setItem(AUTO_KEY, v ? "1" : "0"); window.dispatchEvent(new CustomEvent("carnet:spell-auto")); };
 const dict = () => { try { return new Set<string>(JSON.parse(localStorage.getItem(DICT_KEY) || "[]")); } catch { return new Set<string>(); } };
 
 // ---- DOM text of the editor ------------------------------------------------------------------------------
@@ -94,6 +98,8 @@ export function useGrammar(editor: any, host: React.RefObject<HTMLDivElement | n
   const [error, setError] = useState("");
   const [checked, setChecked] = useState(false);
   const [cur, setCur] = useState<string | null>(null);
+  const [auto, setAuto] = useState(getSpellAuto);
+  const inflight = useRef(false);
   const me = useRef(Symbol("grammar"));
   const ignored = useRef(new Set<string>());
   const issuesRef = useRef(issues);
@@ -145,10 +151,12 @@ export function useGrammar(editor: any, host: React.RefObject<HTMLDivElement | n
   }, [issues, cur, editor, rangeOf]);   // eslint-disable-line
 
   /** Check the whole page, or only some blocks (and their children). */
-  const check = useCallback(async (only?: string[]) => {
+  const check = useCallback(async (only?: string[], silent = false) => {
     const root = host.current;
     if (!root || !enabled) return;
-    setOpen(true); setBusy(true); setError("");
+    if (silent && inflight.current) return;
+    inflight.current = true;
+    if (!silent) { setOpen(true); setBusy(true); setError(""); }
     const scope = only?.length ? new Set(only) : undefined;
     const segs = segments(root, scope);
     const texts = segs.map((s) => readSeg(s.el).text);
@@ -157,6 +165,7 @@ export function useGrammar(editor: any, host: React.RefObject<HTMLDivElement | n
       let found: GIssue[] = [];
       if (text.replace(new RegExp(PLACEHOLDER, "g"), "").trim()) {
         const r = await api.post<{ matches: any[] }>("/api/grammar", { text });
+        if (silent && joinSegments(segments(root, scope).map((x) => readSeg(x.el).text)).text !== text) return;   // typed meanwhile: the next pass will do
         found = locate(r.matches || [], texts, starts).map((i) => {
           const s = segs[i.seg];
           return { ...i, blockId: s.blockId, idx: s.idx, key: `${s.blockId}:${s.idx}:${i.at}:${i.rule}` };
@@ -171,9 +180,28 @@ export function useGrammar(editor: any, host: React.RefObject<HTMLDivElement | n
       } else setIssues(found);
       setChecked(true);
     } catch (e: any) {
-      setError(e?.status === 413 ? t("This page is too long to be checked at once: select a part of it.") : t("The spelling checker is unavailable."));
-    } finally { setBusy(false); }
+      if (!silent) setError(e?.status === 413 ? t("This page is too long to be checked at once: select a part of it.") : t("The spelling checker is unavailable."));
+    } finally { inflight.current = false; if (!silent) setBusy(false); }
   }, [host, enabled]);
+
+  // live mode: check the page shortly after load and after each pause in typing
+  const checkRef = useRef(check);
+  checkRef.current = check;
+  useEffect(() => {
+    const f = () => setAuto(getSpellAuto());
+    window.addEventListener("carnet:spell-auto", f);
+    return () => window.removeEventListener("carnet:spell-auto", f);
+  }, []);
+  useEffect(() => {
+    if (!enabled || !auto) return;
+    let timer = 0, dead = false;
+    const run = () => { if (!dead) void checkRef.current(undefined, true); };
+    const arm = () => { clearTimeout(timer); timer = window.setTimeout(run, 1400); };
+    arm();
+    const off = editor.onChange?.(arm);
+    return () => { dead = true; clearTimeout(timer); if (typeof off === "function") off(); };
+  }, [enabled, auto, editor]);
+  useEffect(() => { if (!auto) { setIssues([]); setChecked(false); setCur(null); } }, [auto]);
 
   const drop = (i: GIssue) => setIssues((prev) => prev.filter((p) => p.key !== i.key));
 
@@ -217,7 +245,7 @@ export function useGrammar(editor: any, host: React.RefObject<HTMLDivElement | n
   }, [rangeOf, host]);
 
   const clear = () => { setIssues([]); setOpen(false); setChecked(false); setCur(null); };
-  return { enabled, issues, open, setOpen, busy, error, checked, check, apply, ignore, learn, drop, issueAt, show, clear, rangeOf, cur };
+  return { enabled, auto, issues, open, setOpen, busy, error, checked, check, apply, ignore, learn, drop, issueAt, show, clear, rangeOf, cur };
 }
 export type Grammar = ReturnType<typeof useGrammar>;
 

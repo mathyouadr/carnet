@@ -121,7 +121,7 @@ const FR: Record<string, string> = {
   "AI request refused": "Demande IA refusée",
   "AI request failed": "Échec de la demande IA",
   "Stopped early: partial answer. Replace is disabled.": "Arrêtée en cours : réponse partielle, Remplacer est désactivé.",
-  "Improve writing": "Améliorer l'écriture", "Fix spelling & grammar": "Corriger l'orthographe et la grammaire",
+  "Check spelling while typing": "Corriger l'orthographe en écrivant", "List of spelling mistakes": "Liste des fautes", "Improve writing": "Améliorer l'écriture", "Fix spelling & grammar": "Corriger l'orthographe et la grammaire",
   "Make shorter": "Raccourcir", "Make longer": "Rallonger", "Simplify": "Simplifier", "Explain": "Expliquer",
   "Translate to French": "Traduire en français", "Translate to English": "Traduire en anglais", "Summarize": "Résumer",
   "Continue writing": "Continuer d'écrire", "Summarize the page": "Résumer la page",

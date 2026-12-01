@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Menu as MenuIcon, ArrowLeft, Check, ChevronsRight, FileText, Star, MoreHorizontal, Pencil, BookOpen, Copy, CornerUpRight, Trash2, History,
-  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type,
+  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type, SpellCheck, ListChecks,
 } from "lucide-react";
 import { api, BASE, BOOT, Page } from "../api";
 import { AppProvider, pagePath, useApp } from "./store";
@@ -15,6 +15,7 @@ import { MenuItem, MenuLabel, MenuSep, Popover } from "../ui/Popover";
 import { seedWelcome } from "./welcome";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { TabBar } from "./Tabs";
+import { getSpellAuto, setSpellAuto } from "../editor/Grammar";
 
 function useSaveState() {
   const [s, setS] = useState<"saving" | "saved" | "error" | "">("");
@@ -75,6 +76,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
   const app = useApp();
   const save = useSaveState();
   const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const [spellAuto, setSpellAutoState] = useState(getSpellAuto);
   const [hist, setHist] = useState(false);
   const [move, setMove] = useState(false);
   const s = page ? app.byId.get(page.id) : undefined;
@@ -148,6 +150,10 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
           <MenuItem icon={<Type size={15} />} right={<input type="checkbox" readOnly checked={!!opt.small_text} />} onClick={() => setOpt({ small_text: !opt.small_text })}>{t("Small text")}</MenuItem>
           <MenuItem icon={<MoveHorizontal size={15} />} right={<input type="checkbox" readOnly checked={!!opt.full_width} />} onClick={() => setOpt({ full_width: !opt.full_width })}>{t("Full width")}</MenuItem>
           <MenuItem icon={opt.locked ? <Unlock size={15} /> : <Lock size={15} />} onClick={() => { setOpt({ locked: !opt.locked }); setMode(opt.locked ? "edit" : "read"); setMenu(null); }}>{opt.locked ? t("Unlock page") : t("Lock page")}</MenuItem>
+          {BOOT.grammar && mode === "edit" && <>
+            <MenuItem icon={<SpellCheck size={15} />} right={<input type="checkbox" readOnly checked={spellAuto} />} onClick={() => { setSpellAuto(!spellAuto); setSpellAutoState(!spellAuto); }}>{t("Check spelling while typing")}</MenuItem>
+            <MenuItem icon={<ListChecks size={15} />} onClick={() => { setMenu(null); window.dispatchEvent(new CustomEvent("carnet:spell-panel")); }}>{t("List of spelling mistakes")}</MenuItem>
+          </>}
           <MenuSep />
           <MenuItem icon={<Link2 size={15} />} onClick={() => { navigator.clipboard?.writeText(location.origin + pagePath(page.id)).then(() => app.toast(t("Link copied"))); setMenu(null); }}>{t("Copy link")}</MenuItem>
           <MenuItem icon={<Copy size={15} />} onClick={async () => { setMenu(null); try { const c = await api.post(`/api/pages/${page.id}/duplicate`); await app.refresh(); app.navigate(c.id); } catch (e) { fail(e); } }}>{t("Duplicate")}</MenuItem>

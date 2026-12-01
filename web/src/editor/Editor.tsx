@@ -101,6 +101,14 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
   gramRef.current = gram;
   const [gramMenu, setGramMenu] = useState<{ issue: GIssue; at: DOMRect } | null>(null);
   const spell = gram.enabled ? (only?: string[]) => { setChat(false); gram.check(only); } : undefined;
+  // "Spelling and grammar" entry of the page menu (⋯) in the top bar
+  const spellRef = useRef(spell);
+  spellRef.current = spell;
+  useEffect(() => {
+    const f = () => spellRef.current?.();
+    window.addEventListener("carnet:spell-panel", f);
+    return () => window.removeEventListener("carnet:spell-panel", f);
+  }, []);
   useEffect(() => { if (chat) gramRef.current.setOpen(false); }, [chat]);               // a menu belongs to the page it was opened on
   // scope "page": the whole page (toolbar button); "here": the block under the cursor (/ia); default: selection, else cursor
   const openAI = useCallback((scope?: "page" | "here") => {
