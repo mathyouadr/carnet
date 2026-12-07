@@ -114,10 +114,10 @@ Limits: the conversation sent is the newest 8 messages, 4 000 characters each. T
 characters around the selection (60 000 for whole-page commands), and up to 5 related notes for `custom` / `continue`.
 
 **Auto layout** (page menu ⋯ → *Auto layout*): the model reads every text block (200 characters each, 1 500 blocks
-max) and answers which ones are titles, with a level (1–3) and a role (`chapter`, `section`, `subsection`, `definition`,
+max) and answers which ones are titles, with a level (1–4: parts, sub-parts, their parts, labelled items) and a role (`chapter`, `section`, `subsection`, `definition`,
 `theorem`, `example`, `method`, `remark`, `exercise`). The browser turns them into headings coloured by role
-(chapter red, section blue, definition green, theorem purple, example orange, method yellow, remark gray, exercise
-brown); only block types, levels and colours change, never the text, and the toast offers *Undo*. The model is
+(chapter red, section blue, subsection purple, definition green, theorem pink, example orange, method yellow, remark
+brown, exercise gray; vivid shades on headings); only block types, levels and colours change, never the text, and the toast offers *Undo*. The model is
 `CARNET_AI_LAYOUT_MODEL` (a label of `CARNET_AI_MODELS` or a model name; default: the first model).
 
 Environment: `CARNET_AI_TIMEOUT` (seconds without data from the model, default 120), `CARNET_AI_DEADLINE` (total seconds
