@@ -3,21 +3,22 @@
 // Pure, tested by tests/layout.test.ts.
 
 export type LayoutRole = "chapter" | "section" | "subsection" | "definition" | "theorem" | "example" | "method" | "remark" | "exercise";
-export type LayoutTitle = { id: string; level: 1 | 2 | 3; role: LayoutRole };
+export type LayoutTitle = { id: string; level: 1 | 2 | 3 | 4; role: LayoutRole };
 export type LayoutBlock = { id: string; type: string; level?: number; bold?: boolean; num?: number; text: string };
 export type LayoutUpdate = { id: string; before: { type: string; props: any; content: any }; after: { type: string; props: any; content: any } };
 
 /** Colour of each role (BlockNote text colours). "default" = the theme's text colour. */
+// Vivid shades for these names on headings: styles.css ("auto layout colours").
 export const ROLE_COLORS: Record<LayoutRole, string> = {
   chapter: "red",
   section: "blue",
-  subsection: "default",
+  subsection: "purple",
   definition: "green",
-  theorem: "purple",
+  theorem: "pink",
   example: "orange",
   method: "yellow",
-  remark: "gray",
-  exercise: "brown",
+  remark: "brown",
+  exercise: "gray",
 };
 
 const ROLES = new Set(Object.keys(ROLE_COLORS));
@@ -81,7 +82,7 @@ export function parseLayout(answer: string, ids: Set<string>): LayoutTitle[] {
     const id = String(t?.id ?? "");
     if (!ids.has(id) || seen.has(id)) continue;
     const role = ROLES.has(t?.role) ? (t.role as LayoutRole) : "subsection";
-    const level = Math.min(Math.max(Math.round(Number(t?.level) || 3), 1), 3) as 1 | 2 | 3;
+    const level = Math.min(Math.max(Math.round(Number(t?.level) || 3), 1), 4) as 1 | 2 | 3 | 4;
     seen.add(id);
     out.push({ id, level, role });
   }

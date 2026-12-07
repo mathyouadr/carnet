@@ -27,7 +27,7 @@ test("parseLayout: tolerates fences and chatter, drops unknown ids, clamps level
     + "{\"id\":\"b\",\"level\":7,\"role\":\"weird\"},{\"id\":\"a\",\"level\":2,\"role\":\"section\"}]}\n```";
   assert.deepEqual(parseLayout(answer, ids), [
     { id: "a", level: 1, role: "chapter" },
-    { id: "b", level: 3, role: "subsection" },
+    { id: "b", level: 4, role: "subsection" },
   ]);
   assert.throws(() => parseLayout("pas de json", ids));
   assert.throws(() => parseLayout("{\"x\": 1}", ids));

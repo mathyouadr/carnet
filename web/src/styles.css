@@ -963,3 +963,23 @@ html.cn-kb .cn-layout-busy { bottom: 12px; }
 .cn-layout-busy span { white-space: nowrap; }
 @media (max-width: 760px) { .cn-layout-busy { bottom: calc(72px + var(--cn-bottom, 0px)); } }
 @media print { .cn-layout-busy { display: none !important; } }
+
+/* auto layout colours: headings coloured by role get vivid shades (BlockNote's text colours are muted, Notion-like) */
+.cn-editor [data-content-type="heading"][data-text-color="red"] { color: #e5383b; }
+.cn-editor [data-content-type="heading"][data-text-color="blue"] { color: #1f7ae0; }
+.cn-editor [data-content-type="heading"][data-text-color="purple"] { color: #8b3fe0; }
+.cn-editor [data-content-type="heading"][data-text-color="green"] { color: #16a34a; }
+.cn-editor [data-content-type="heading"][data-text-color="pink"] { color: #e0398a; }
+.cn-editor [data-content-type="heading"][data-text-color="orange"] { color: #ea6c00; }
+.cn-editor [data-content-type="heading"][data-text-color="yellow"] { color: #c99400; }
+.cn-editor [data-content-type="heading"][data-text-color="brown"] { color: #b8642a; }
+.cn-editor [data-content-type="heading"][data-text-color="gray"] { color: #6b7280; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="red"] { color: #ff5a5f; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="blue"] { color: #4ea8ff; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="purple"] { color: #b57bff; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="green"] { color: #34d873; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="pink"] { color: #ff6bb5; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="orange"] { color: #ff9a3c; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="yellow"] { color: #ffd43b; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="brown"] { color: #e0955a; }
+html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="gray"] { color: #a3acb9; }
