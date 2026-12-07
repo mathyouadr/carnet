@@ -89,6 +89,7 @@ and key are never sent to the browser.
 |---|---|---|
 | POST | `/api/ai` | `{page_id, command, prompt?, selection: Block[], context: Block[], history?: [{role, content}]}` → `text/event-stream` |
 | POST | `/api/ai/blocks` | `{markdown}` → `{blocks}` (same parser as `markdown` on `/api/pages`) |
+| POST | `/api/ai/layout` | `{page_id, blocks: [{id, type, level?, bold?, text}]}` → `text/event-stream` (deltas of a JSON text `{"titles": [{id, level, role}]}`) |
 
 `command`: `improve`, `fix`, `shorter`, `longer`, `simplify`, `explain`, `translate_fr`, `translate_en`, `summarize`
 (about the selection), `continue`, `summarize_page`, `action_items`, `custom` (needs `prompt`). For `custom` and
@@ -111,6 +112,13 @@ requests running; `Retry-After: 5`).
 
 Limits: the conversation sent is the newest 8 messages, 4 000 characters each. The model's context gets at most 12 000
 characters around the selection (60 000 for whole-page commands), and up to 5 related notes for `custom` / `continue`.
+
+**Auto layout** (page menu ⋯ → *Auto layout*): the model reads every text block (200 characters each, 1 500 blocks
+max) and answers which ones are titles, with a level (1–3) and a role (`chapter`, `section`, `subsection`, `definition`,
+`theorem`, `example`, `method`, `remark`, `exercise`). The browser turns them into headings coloured by role
+(chapter red, section blue, definition green, theorem purple, example orange, method yellow, remark gray, exercise
+brown); only block types, levels and colours change, never the text, and the toast offers *Undo*. The model is
+`CARNET_AI_LAYOUT_MODEL` (a label of `CARNET_AI_MODELS` or a model name; default: the first model).
 
 Environment: `CARNET_AI_TIMEOUT` (seconds without data from the model, default 120), `CARNET_AI_DEADLINE` (total seconds
 for one answer, default 180), `CARNET_AI_MAX_CONCURRENT` (simultaneous answers, default 4).
