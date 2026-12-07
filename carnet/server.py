@@ -403,13 +403,15 @@ class Handler(BaseHTTPRequestHandler):
                 upload = path in ("/api/files", "/api/import") and self.headers.get("X-Carnet-Upload") == "1"
                 if not upload and ctype in ("application/x-www-form-urlencoded", "multipart/form-data", "text/plain"):
                     return self.json(415, {"error": "JSON required"})
-            if path in ("/api/ai", "/api/ai/blocks", "/api/ai/chat"):
+            if path in ("/api/ai", "/api/ai/blocks", "/api/ai/chat", "/api/ai/layout"):
                 if not self.app.c.ai_enabled:
                     return self.json(404, {"error": "not found"})
                 if method != "POST":
                     return self.json(405, {"error": "method not allowed"})
                 if path == "/api/ai/chat":
                     return self.ai_chat()
+                if path == "/api/ai/layout":
+                    return self.ai_layout()
                 return self.ai_stream() if path == "/api/ai" else self.ai_blocks()
             if path == "/api/grammar":
                 if not self.app.c.grammar_url:
@@ -605,6 +607,30 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, AttributeError):
             return self.json(400, {"error": "invalid_request"})
         self._ai_sse(messages, model, None)
+
+    def ai_layout(self):
+        """Auto layout: the model tells which blocks are titles (level + role) as a JSON text, streamed;
+        the browser parses it and changes only block types and colours, never the text."""
+        body = self._ai_body()
+        if body is None:
+            return
+        pid = str(body.get("page_id") or "")
+        if self.app.folders.has(pid):
+            return self.json(403, {"error": "read_only"})
+        try:
+            page = self.app.store.page(pid, with_rows=False)
+        except NotFound:
+            return self.json(404, {"error": "not_found"})
+        if pid not in self.app.store.alive_ids():
+            return self.json(403, {"error": "in_trash"})
+        try:
+            blocks = body.get("blocks")
+            if not isinstance(blocks, list):
+                raise ValueError("blocks expected")
+            messages = ai.build_layout_messages(title=page.get("title") or "", blocks=blocks)
+        except (ValueError, TypeError, AttributeError):
+            return self.json(400, {"error": "invalid_request"})
+        self._ai_sse(messages, self.app.c.layout_model, None)
 
     def ai_blocks(self):
         body = self._ai_body()

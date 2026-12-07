@@ -15,7 +15,9 @@ import { useApp } from "../app/store";
 import { LANG, t } from "../i18n";
 import { schema } from "./schema";
 import { sanitize } from "./sanitize";
-import { AIMenu, aiName } from "./ai/AIMenu";
+import { AIMenu, aiName, localError } from "./ai/AIMenu";
+import { aiStream } from "./ai/stream";
+import { collectBlocks, parseLayout, planLayout } from "./layout";
 import { ChatPanel } from "./ai/ChatPanel";
 import { reportError } from "../app/clientLog";
 import { Outline } from "./Outline";
@@ -109,7 +111,43 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
     window.addEventListener("carnet:spell-panel", f);
     return () => window.removeEventListener("carnet:spell-panel", f);
   }, []);
-  useEffect(() => { if (chat) gramRef.current.setOpen(false); }, [chat]);               // a menu belongs to the page it was opened on
+  useEffect(() => { if (chat) gramRef.current.setOpen(false); }, [chat]);
+  // "Auto layout" of the page menu (⋯): the AI finds the titles (level + role), the blocks become coloured headings
+  const [layoutBusy, setLayoutBusy] = useState<AbortController | null>(null);
+  const layoutRef = useRef<AbortController | null>(null);
+  const runLayout = useCallback(async () => {
+    if (!aiOn || layoutRef.current) return;
+    const blocks = collectBlocks(editor.document);
+    if (!blocks.length) { app.toast(t("Nothing to lay out on this page")); return; }
+    const ctl = new AbortController();
+    layoutRef.current = ctl;
+    setLayoutBusy(ctl);
+    let answer = "";
+    try {
+      await aiStream({ page_id: page.id, blocks } as any, { onSelection: () => {}, onDelta: (d) => { answer += d; } }, ctl.signal, "/api/ai/layout");
+      const titles = parseLayout(answer, new Set(blocks.map((b) => b.id)));
+      const nums = new Map(blocks.filter((b) => b.num).map((b) => [b.id, b.num!] as [string, number]));
+      const ups = planLayout(titles, (id) => editor.getBlock(id), nums);
+      if (!ups.length) { app.toast(t("The layout is already right")); return; }
+      editor.transact(() => ups.forEach((u) => editor.updateBlock(u.id, u.after)));
+      app.toast(t("{n} titles laid out").replace("{n}", String(ups.length)), {
+        label: t("Undo"),
+        run: () => editor.transact(() => ups.forEach((u) => { if (editor.getBlock(u.id)) editor.updateBlock(u.id, u.before); })),
+      });
+    } catch (e: any) {
+      if (!ctl.signal.aborted) app.toast(localError(e));
+    } finally {
+      layoutRef.current = null;
+      setLayoutBusy(null);
+    }
+  }, [editor, page.id, aiOn, app]);
+  const layoutFn = useRef(runLayout);
+  layoutFn.current = runLayout;
+  useEffect(() => {
+    const f = () => layoutFn.current();
+    window.addEventListener("carnet:layout", f);
+    return () => { window.removeEventListener("carnet:layout", f); layoutRef.current?.abort(); };
+  }, []);               // a menu belongs to the page it was opened on
   // scope "page": the whole page (toolbar button); "here": the block under the cursor (/ia); default: selection, else cursor
   const openAI = useCallback((scope?: "page" | "here") => {
     const sel = editor.getSelection();
@@ -410,6 +448,12 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
       {blockMenu && <BlockMenu editor={editor} blockId={blockMenu.id} at={blockMenu.at} onAI={aiOn ? openAI : undefined} onSpell={spell} onClose={() => setBlockMenu(null)} />}
       {gramMenu && <GrammarMenu g={gram} issue={gramMenu.issue} at={gramMenu.at} onClose={() => setGramMenu(null)} />}
       {gram.open && !chat && <GrammarPanel g={gram} readText={(i) => segText(host.current, i)} />}
+      {layoutBusy && (
+        <div className="cn-layout-busy" role="status">
+          <Sparkles size={15} /> <span>{t("{name} is laying out the page…").replace("{name}", aiName())}</span>
+          <button type="button" onClick={() => layoutBusy.abort()}>{t("Stop")}</button>
+        </div>
+      )}
       {outline && <Outline key={page.id} editor={editor} host={host} mobile={app.mobile} hidden={(chat && aiAvailable) || gram.open} />}
       {chat && aiAvailable && <ChatPanel key={page.id} editor={editor} pageId={page.id} canInsert={editable} onClose={() => setChat(false)} />}
       {ai && <AIMenu key={page.id} editor={editor} pageId={page.id} blockIds={ai.blockIds} hasSelection={ai.hasSelection} onClose={() => setAI(null)} />}

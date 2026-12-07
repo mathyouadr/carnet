@@ -61,7 +61,7 @@ const AI_ERRORS: Record<string, string> = {
   markdown_expected: "AI request refused",
 };
 
-function localError(e: any): string {
+export function localError(e: any): string {
   if (e instanceof AIError) {
     if (e.code === "upstream_http") return t("AI server error ({code})").replace("{code}", String(e.status ?? "?"));
     return t(AI_ERRORS[e.code] || "AI request failed");

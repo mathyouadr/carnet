@@ -952,3 +952,14 @@ html.cn-offline .cn-mode, html.cn-offline .cn-mode-toggle { display: none !impor
 .cn-wb-canvas { flex: 1; min-height: 0; position: relative; }
 .cn-wb-canvas .excalidraw { height: 100%; }
 html.cn-wb-open #tabbar { display: none; }
+
+/* auto layout (page menu ⋯): status while the AI reads the page */
+.cn-layout-busy { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(24px + var(--cn-bottom, 0px)); z-index: 70;
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-radius: 999px; font-size: 14px;
+  background: var(--cn-pop, var(--cn-bg)); color: var(--cn-fg); border: 1px solid var(--cn-line); box-shadow: var(--cn-shadow); }
+.cn-layout-busy svg { color: var(--cn-accent); animation: cn-ai-pulse 1.2s ease-in-out infinite; }
+.cn-layout-busy button { border: 0; border-radius: 999px; padding: 4px 10px; background: var(--cn-hover); color: inherit; cursor: pointer; font: inherit; }
+html.cn-kb .cn-layout-busy { bottom: 12px; }
+.cn-layout-busy span { white-space: nowrap; }
+@media (max-width: 760px) { .cn-layout-busy { bottom: calc(72px + var(--cn-bottom, 0px)); } }
+@media print { .cn-layout-busy { display: none !important; } }

@@ -52,6 +52,7 @@ class Config:
     ai_name: str = "AI"                 # name shown in the UI
     ai_models: str = ""                 # "Label=model;Other=model": models the chat can use (first = default)
     ai_system: str = ""                 # extra system prompt
+    ai_layout_model: str = ""           # model (or label of ai_models) for "Auto layout"; empty = default model
     ai_timeout: int = 120
     grammar_url: str = ""               # LanguageTool server ("http://127.0.0.1:8081"); empty = no grammar check
     grammar_lang: str = "auto"          # language sent to LanguageTool ("fr", "en-US", "auto"...)
@@ -66,6 +67,14 @@ class Config:
             if label.strip() and model.strip():
                 out.append((label.strip(), model.strip()))
         return out or [(self.ai_name, self.ai_model)]
+
+    @property
+    def layout_model(self) -> str:
+        """Upstream model of "Auto layout": CARNET_AI_LAYOUT_MODEL (a label of ai_models or a model), else the default."""
+        want = self.ai_layout_model
+        if not want:
+            return self.ai_model_list[0][1]
+        return dict(self.ai_model_list).get(want, want)
 
     @property
     def ai_enabled(self) -> bool:
@@ -107,6 +116,7 @@ class Config:
             ai_url=e("CARNET_AI_URL", "").strip().rstrip("/"), ai_key=e("CARNET_AI_KEY", "").strip(),
             ai_model=e("CARNET_AI_MODEL", "") or "hermes-agent", ai_name=e("CARNET_AI_NAME", "") or "AI", ai_models=e("CARNET_AI_MODELS", ""),
             ai_system=read("AI_SYSTEM"), ai_timeout=int(e("CARNET_AI_TIMEOUT", "120") or 120),
+            ai_layout_model=e("CARNET_AI_LAYOUT_MODEL", "").strip(),
             grammar_url=e("CARNET_GRAMMAR_URL", "").strip().rstrip("/"), grammar_lang=e("CARNET_GRAMMAR_LANG", "").strip() or "auto",
             offline=_bool(e("CARNET_OFFLINE")),
         )
