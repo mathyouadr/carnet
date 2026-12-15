@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "shell",
+  "description": "The bundled start screen only. The remote Carnet page never gets IPC access (no `remote` entry).",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

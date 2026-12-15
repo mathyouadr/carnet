@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Carnet</title>
+<link rel="stylesheet" href="shell.css">
+<script src="shell.js" defer></script>
+</head>
+<body>
+<main id="app" class="card" aria-live="polite">
+  <img class="logo" src="icon.svg" alt="" width="56" height="56">
+
+  <section data-screen="loading">
+    <p class="lead" data-t="Connecting…">Connecting…</p>
+    <p class="muted server" data-field="server"></p>
+    <div class="spinner" aria-hidden="true"></div>
+  </section>
+
+  <section data-screen="setup" hidden>
+    <h1 data-t="Connect to Carnet">Connect to Carnet</h1>
+    <p class="muted" data-t="Enter the address of your Carnet server, as you open it in your browser.">Enter the address of your Carnet server, as you open it in your browser.</p>
+    <form id="connect" novalidate>
+      <label for="address" data-t="Server address">Server address</label>
+      <input id="address" name="address" type="text" inputmode="url" autocomplete="url" spellcheck="false" autocapitalize="off"
+             placeholder="192.168.1.10:8044">
+      <p class="error" id="error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" class="ghost" id="cancel" hidden data-t="Cancel">Cancel</button>
+        <button type="submit" class="primary" id="submit"><span data-t="Connect">Connect</span></button>
+      </div>
+    </form>
+    <p class="hint" data-t="Tip: press Ctrl+, in Carnet to come back here.">Tip: press Ctrl+, in Carnet to come back here.</p>
+  </section>
+
+  <section data-screen="unreachable" hidden>
+    <h1 data-t="Carnet can't be reached">Carnet can't be reached</h1>
+    <p class="muted server" data-field="server"></p>
+    <p class="reason" data-field="reason"></p>
+    <div class="actions">
+      <button type="button" class="ghost" id="change" data-t="Change address">Change address</button>
+      <button type="button" class="primary" id="retry"><span data-t="Try again">Try again</span></button>
+    </div>
+    <p class="hint" data-field="auto"></p>
+  </section>
+</main>
+</body>
+</html>

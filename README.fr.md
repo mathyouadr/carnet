@@ -32,6 +32,8 @@ docker compose up -d
 
 Ouvrez **http://votre-serveur:8044**. Sans Docker : `(cd web && npm ci && npm run build)` puis `python3 -m carnet` (Python 3.10+, aucune dépendance côté serveur).
 
+**Appli Windows** : [`desktop/`](desktop/) contient une petite appli native (Tauri, installateur d'environ 3 Mo, sans droits administrateur). Carnet s'ouvre dans sa propre fenêtre, avec son icône dans la barre des tâches. Au premier lancement, saisissez l'adresse de votre serveur.
+
 ## Venir d'Obsidian, de Notion ou de Joplin
 
 **Paramètres → Importer** accepte un `.zip` (ou un `.md`) : coffre Obsidian zippé, export Notion « Markdown & CSV », dossier de fichiers Markdown. En ligne de commande : `python3 -m carnet import ~/Obsidian/MonCoffre`.

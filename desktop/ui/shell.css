@@ -1,0 +1,62 @@
+/* Start screen of the desktop app. Palette and font copied from Carnet's web app. */
+:root {
+  --bg: #ffffff; --bg-2: #f7f7f5; --fg: #37352f; --fg-2: #787774; --fg-3: #a5a29c;
+  --line: rgba(55,53,47,.16); --hover: rgba(55,53,47,.06); --accent: #2383e2; --accent-hover: #0f6fd1;
+  --red: #d44c47; --red-soft: rgba(212,76,71,.1);
+  --font: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Helvetica, Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #191919; --bg-2: #202020; --fg: rgba(255,255,255,.86); --fg-2: #9b9b9b; --fg-3: #6f6f6f;
+    --line: rgba(255,255,255,.15); --hover: rgba(255,255,255,.055); --red: #ff7369; --red-soft: rgba(255,115,105,.12);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid; place-items: center; padding: 24px;
+  background: var(--bg); color: var(--fg); font: 15px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased; user-select: none; cursor: default;
+}
+.card { width: 100%; max-width: 400px; text-align: center; animation: in .25s ease-out both; }
+@keyframes in { from { opacity: 0; transform: translateY(6px); } }
+.logo { display: block; margin: 0 auto 20px; border-radius: 14px; }
+h1 { font-size: 22px; font-weight: 650; letter-spacing: -.01em; margin: 0 0 6px; }
+.lead { font-size: 16px; font-weight: 550; margin: 0 0 4px; }
+.muted { color: var(--fg-2); margin: 0 0 22px; }
+.server { font-variant-numeric: tabular-nums; word-break: break-all; user-select: text; }
+.reason { margin: -10px 0 22px; padding: 10px 12px; border-radius: 8px; background: var(--red-soft); color: var(--red); font-size: 14px; }
+form { text-align: left; }
+label { display: block; font-size: 13px; font-weight: 550; color: var(--fg-2); margin: 0 0 6px; }
+input {
+  width: 100%; height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--bg-2); color: var(--fg); font: 15px var(--font); outline: none; user-select: text;
+  transition: border-color .12s, box-shadow .12s;
+}
+input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(35,131,226,.25); }
+input[aria-invalid="true"], input[aria-invalid="true"]:focus { border-color: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+input::placeholder { color: var(--fg-3); }
+.error { color: var(--red); font-size: 13.5px; margin: 8px 0 0; }
+.actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+section[data-screen="unreachable"] .actions { justify-content: center; }
+button {
+  height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid transparent;
+  font: 550 14px var(--font); cursor: pointer; transition: background .12s, opacity .12s;
+}
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary { background: var(--accent); color: #fff; min-width: 120px; }
+.primary:hover { background: var(--accent-hover); }
+.ghost { background: transparent; color: var(--fg); border-color: var(--line); }
+.ghost:hover { background: var(--hover); }
+button[aria-busy="true"] { opacity: .75; pointer-events: none; }
+button[aria-busy="true"]::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite;
+}
+.hint { color: var(--fg-3); font-size: 12.5px; margin: 22px 0 0; min-height: 1em; }
+.spinner {
+  width: 22px; height: 22px; margin: 8px auto 0; border-radius: 50%;
+  border: 2.5px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .card { animation: none; } }

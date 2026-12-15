@@ -1,0 +1,10 @@
+[package]
+name = "carnet-desktop-core"
+version = "0.1.0"
+description = "Pure logic of the Carnet desktop app (server address, navigation rules), testable without a webview"
+license = "AGPL-3.0-or-later"
+edition = "2021"
+rust-version = "1.82"
+
+[dependencies]
+url = "2"

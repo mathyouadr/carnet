@@ -115,6 +115,10 @@ CARNET_PASSWORD=your-password python3 -m carnet
 
 To keep it running, see [`deploy/carnet.service`](deploy/carnet.service) (systemd) and [`deploy/nginx.conf`](deploy/nginx.conf) (HTTPS reverse proxy).
 
+### Windows app
+
+[`desktop/`](desktop/) holds a small native app for Windows (Tauri, ~3 MB installer, no admin rights): Carnet in its own window, with its own taskbar icon, and links to other sites opening in your browser. Get the installer from the **Desktop** workflow or a `desktop-v*` release, then enter your server address on first launch.
+
 ## 📥 Coming from Obsidian, Notion or Joplin
 
 **Settings → Import** takes a `.zip` (or a single `.md`):
