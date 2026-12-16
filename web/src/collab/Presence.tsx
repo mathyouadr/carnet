@@ -27,11 +27,14 @@ export function Presence({ provider }: { provider: SseProvider }) {
     who.push({ id, name: String(u.name || "?"), color: String(u.color || "#888"), reading: (st as any).canWrite === false, self: id === me });
   }
   who.sort((a, b) => Number(b.self) - Number(a.self) || a.id - b.id);
-  if (!who.length) return null;
+  // One chip per person: the same name on two screens (desktop app + browser, a reload not yet timed out) shows once.
+  const seen = new Set<string>();
+  const people = who.filter((w) => !seen.has(w.name) && !!seen.add(w.name));
+  if (!people.length) return null;
 
   return (
     <div className="cn-presence" aria-label={t("Who is on this page")}>
-      {who.map((w) => (
+      {people.map((w) => (
         <span key={w.id} className="cn-presence-who" title={w.name}>
           <span className="cn-presence-av" style={{ background: w.color }}>{initials(w.name)}</span>
           <span className="cn-presence-name">{w.name}{w.reading ? <span className="cn-presence-ro"> · {t("reading")}</span> : null}</span>
