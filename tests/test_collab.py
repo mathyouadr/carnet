@@ -2,6 +2,7 @@ import base64
 import datetime as dt
 import threading
 import unittest
+from unittest import mock
 
 from carnet import collab
 from carnet.collab import CollabHub, Stale
@@ -46,6 +47,13 @@ class CollabHubTest(unittest.TestCase):
         while not sub.q.empty():
             out.append(sub.q.get_nowait())
         return out
+
+    def test_failed_join_leaves_no_subscriber_behind(self):
+        with mock.patch.object(self.s, "collab_since", side_effect=RuntimeError("disk")):
+            with self.assertRaises(RuntimeError):
+                self.hub.join(self.pid, None, True, "ghost")
+        a = self.join()
+        self.assertEqual(self.hub.saver(self.pid), a.id)     # the ghost would have been the saver
 
     def test_get_finds_only_live_subscribers(self):
         a = self.join()

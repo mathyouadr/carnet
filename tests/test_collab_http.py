@@ -230,7 +230,7 @@ class CollabHTTPTests(ServerCase):
         self.store.trash(self.pid)
         self.assertEqual(self.raw("GET", f"/api/collab/{self.pid}")[0], 404)
 
-    def test_first_owner_stream_stores_a_version_before_joining(self):
+    def test_first_owner_stream_stores_a_version_on_join(self):
         self.stream().until("hello")
         self.assertEqual(len(self.store.versions(self.pid)), 1)
 
@@ -285,6 +285,42 @@ class CollabHTTPTests(ServerCase):
                             body={"content": [{"type": "paragraph", "content": []}]})
         self.assertEqual(st, 200)
         self.assertEqual(self.epoch(), before + 1)
+
+    def test_save_that_goes_stale_while_waiting_for_the_page_lock_gets_409(self):
+        """The epoch is read on arrival, then again under the page lock. An outside write that bumps the epoch in
+        its own critical section (the test holds the lock for it) must make the waiting save answer 409 and apply
+        nothing. Interleaved deterministically: the save signals once it has read the epoch on arrival."""
+        epoch0 = self.epoch()
+        old = self.store.page(self.pid)["content"]
+        arrived = threading.Event()
+        armed = [True]
+        real_epoch = self.store.collab_epoch
+
+        def watch(pid):
+            if armed[0]:
+                armed[0] = False
+                arrived.set()
+            return real_epoch(pid)
+
+        result = {}
+        new = [{"type": "paragraph", "content": []}, {"type": "paragraph", "content": []}]
+
+        def save():
+            result["r"] = self.raw("POST", f"/api/pages/{self.pid}", headers={"X-Carnet-Collab": str(epoch0)},
+                                   body={"content": new})
+
+        with mock.patch.object(self.store, "collab_epoch", side_effect=watch):
+            with self.app.page_lock(self.pid):
+                t = threading.Thread(target=save, daemon=True)
+                t.start()
+                self.assertTrue(arrived.wait(5))
+                self.hub.reset(self.pid, "changed")       # the outside write's bump, inside its critical section
+            t.join(10)
+        self.assertFalse(t.is_alive())
+        st, _, body = result["r"]
+        self.assertEqual(st, 409)
+        self.assertEqual(json.loads(body), {"error": "stale", "epoch": epoch0 + 1})
+        self.assertEqual(self.store.page(self.pid)["content"], old)
 
     def test_collab_save_is_sanitised(self):
         self.hub.join(self.pid, None, True, "a")

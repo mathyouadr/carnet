@@ -82,6 +82,8 @@ class App:
         self.c = config
         self.store = store or Store(config.db_path, files_dir=config.files_dir)
         self.hub = CollabHub(self.store)
+        self._page_locks: dict[str, threading.Lock] = {}
+        self._page_locks_guard = threading.Lock()
         self.folders = MdFolders(parse_spec(config.md_folders))
         self.api = API(self.store, self, self.folders)
         # the password is part of the signing key: changing it logs every session out
@@ -96,6 +98,11 @@ class App:
         if idx.is_file():
             h.update(idx.read_bytes())
         return h.hexdigest()[:10]
+
+    def page_lock(self, pid: str) -> threading.Lock:
+        """The lock that serialises the writes to one page: the epoch check, snapshot, save and reset run under it."""
+        with self._page_locks_guard:
+            return self._page_locks.setdefault(pid, threading.Lock())
 
     @property
     def protected(self) -> bool:
@@ -482,42 +489,61 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------ owner API: live-edit rules
     def _api(self, method, path, query, body):
         """The main entry's API call. An outside write resets the live document of its page; a collab save (the
-        X-Carnet-Collab header carrying the current epoch) keeps it. Moves, trashes and restores close the guest
-        streams that are no longer in scope."""
-        store, hub = self.app.store, self.app.hub
-        hdr = self.headers.get("X-Carnet-Collab")
-        reset_pid = None
+        X-Carnet-Collab header carrying the current epoch) keeps it. Writes to one page run under its page lock, so
+        the epoch check, the snapshot, the save and the reset are one step. Moves, trashes and restores close the
+        guest streams that are no longer in scope."""
+        store = self.app.store
         page = PAGE_RX.fullmatch(path)
         try:
             if method == "POST" and page and ("content" in body or "markdown" in body) \
                     and store.q1("SELECT 1 FROM pages WHERE id=?", (page.group(1),)) is not None:
-                pid = page.group(1)
-                if hdr is None:
-                    reset_pid = pid
-                else:
-                    if "content" in body:
-                        body["content"] = clean_blocks(body["content"])     # guest text can arrive this way
-                    if hdr.strip() == str(store.collab_epoch(pid)):
-                        body.pop("rev", None)                 # the CRDT already merged it: no conflict check
-                        if hub.maybe_snapshot(pid):
-                            with store.tx():
-                                store._snapshot(store._row(pid))      # the state before this save
-                    else:
-                        reset_pid = pid
+                return self._save_page(page.group(1), path, query, body)
             version = VERSION_RESTORE_RX.fullmatch(path)
             if method == "POST" and version:
                 row = store.q1("SELECT page_id FROM versions WHERE id=?", (int(version.group(1)),))
-                reset_pid = row["page_id"] if row else None
+                if row is not None:
+                    return self._restore_version(row["page_id"], path, query, body)
         except Invalid as e:
             return self.json(400, {"error": str(e)})
         scope = (method == "DELETE" and page is not None) or \
-                (method == "POST" and (MOVE_RX.fullmatch(path) is not None or path == "/api/trash/empty"))
+                (method == "POST" and MOVE_RX.fullmatch(path) is not None) or \
+                (method == "POST" and path == "/api/trash/empty")
         status, out = self.app.api.handle(method, path, query, body)
-        if status < 300:
-            if reset_pid:
-                hub.reset(reset_pid, "changed")
-            if scope:
-                self.close_out_of_scope()
+        if status < 300 and scope:
+            self.close_out_of_scope()
+        return self.json(status, out)
+
+    def _save_page(self, pid, path, query, body):
+        """A content save. With the current epoch it is a collab save: no conflict check, a history floor if due.
+        With no header, or a stale one, it is an outside write: the live document is reset after it is applied.
+        A header that was current when the save arrived but went stale while it waited gets 409 stale."""
+        store, hub = self.app.store, self.app.hub
+        hdr = self.headers.get("X-Carnet-Collab")
+        if hdr is not None and "content" in body:
+            body["content"] = clean_blocks(body["content"])       # guest text can arrive through the saver
+        arrival = store.collab_epoch(pid) if hdr is not None else None
+        with self.app.page_lock(pid):
+            current = store.collab_epoch(pid)
+            if hdr is not None and hdr.strip() == str(current):
+                body.pop("rev", None)                 # the CRDT already merged it: no conflict check
+                if hub.maybe_snapshot(pid):
+                    with store.tx():
+                        store._snapshot(store._row(pid))      # the state before this save
+                reset = False
+            elif hdr is not None and hdr.strip() == str(arrival):
+                return self.json(409, {"error": "stale", "epoch": current})
+            else:
+                reset = True
+            status, out = self.app.api.handle("POST", path, query, body)
+            if status < 300 and reset:
+                hub.reset(pid, "changed")
+        return self.json(status, out)
+
+    def _restore_version(self, pid, path, query, body):
+        with self.app.page_lock(pid):
+            status, out = self.app.api.handle("POST", path, query, body)
+            if status < 300:
+                self.app.hub.reset(pid, "changed")
         return self.json(status, out)
 
     def close_out_of_scope(self):
