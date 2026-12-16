@@ -5,9 +5,9 @@
 # Carnet
 
 **L'expérience Notion, sur votre propre serveur.**
-Éditeur par blocs · pages imbriquées · bases de données (tableau, kanban, liste, galerie, calendrier) · barre d'outils façon Google Docs · mode lecture · import Obsidian et Notion · export Markdown · une API JSON.
+Éditeur par blocs · pages imbriquées · bases de données (tableau, kanban, liste, galerie, calendrier) · **liens de partage et écriture à plusieurs en direct** · barre d'outils façon Google Docs · mode lecture · import Obsidian et Notion · export Markdown · une API JSON.
 
-[English](README.md)
+[Démarrage](#démarrage-rapide) · [Partage](#partage-et-écriture-à-plusieurs) · [API](#api) · [English](README.md)
 
 <img src="docs/screenshots/desktop-light.png" alt="Carnet sur ordinateur" width="860">
 
@@ -32,7 +32,7 @@ docker compose up -d
 
 Ouvrez **http://votre-serveur:8044**. Sans Docker : `(cd web && npm ci && npm run build)` puis `python3 -m carnet` (Python 3.10+, aucune dépendance côté serveur).
 
-**Appli Windows** : [`desktop/`](desktop/) contient une petite appli native (Tauri, installateur d'environ 3 Mo, sans droits administrateur). Carnet s'ouvre dans sa propre fenêtre, avec son icône dans la barre des tâches. Au premier lancement, saisissez l'adresse de votre serveur.
+**Appli de bureau (Windows et Linux)** : [`desktop/`](desktop/) contient une petite appli native (Tauri) qui ouvre Carnet dans sa propre fenêtre. Téléchargez-la dans les [releases](https://github.com/mathyouadr/carnet/releases) (`desktop-v*`) : `.exe` pour Windows (environ 3 Mo, sans droits administrateur), `.AppImage` ou `.deb` pour Linux. Elle **se met à jour toute seule** depuis GitHub (paquets signés, choix *Redémarrer / Plus tard*).
 
 ## Venir d'Obsidian, de Notion ou de Joplin
 
@@ -42,13 +42,31 @@ Pour garder des fichiers `.md` là où ils sont : `CARNET_MD_FOLDERS=Coffre=/che
 
 Pour partir : **Paramètres → Tout exporter** donne un zip de fichiers Markdown (sous-pages en dossiers, pièces jointes dans `_files/`).
 
-## Partage
+## Partage et écriture à plusieurs
 
-Une page (et tout ce qu'elle contient) se partage avec quiconque a le lien : *⋯ → Partager*, en lien de **lecture** ou de **modification**. Les personnes avec un lien de modification écrivent le texte en direct avec vous, curseurs colorés. Les invités n'ont pas de compte et ne voient rien d'autre : ni recherche, ni réglages, ni export, ni IA.
+Bouton **Partager** dans la barre du haut d'une page, puis activez un lien :
 
-Le partage est désactivé tant que `CARNET_SHARE_PORT` n'est pas défini. Carnet ouvre alors un second port, qui ne répond qu'aux liens (`/s/<jeton>/…`). N'exposez **que ce port**, derrière un proxy inverse en HTTPS, avec `CARNET_SHARE_ORIGIN` (l'URL publique) et `CARNET_SHARE_TRUSTED_PROXY` (l'IP du proxy). Le port principal de Carnet reste privé.
+| Lien | L'invité peut |
+|---|---|
+| **Lecture** | lire la page et tout ce qu'elle contient, télécharger ses fichiers, voir les modifications arriver en direct |
+| **Modification** | faire comme vous, dans cette page seulement : écrire, créer et supprimer des sous-pages, ajouter des lignes, envoyer des fichiers |
 
-Limites connues : une page partagée affiche le libellé (pas la page) des mentions de pages non partagées ; le texte tapé juste avant une écriture API externe peut atterrir dans une « copie conservée » ; une session en direct commencée avec du texte ne peut pas enregistrer un document entièrement vidé ; les lectures invité ralentissent quand une base grossit. Détails : [docs/api.md](docs/api.md#shares-and-live-co-editing).
+Avec un lien de modification, on écrit **en même temps que vous** : curseurs colorés avec les prénoms, présence sous le titre, chacun annule ses propres modifications. Désactiver un lien déconnecte ses invités aussitôt. *Paramètres → Partages* liste les liens actifs et leur dernière visite.
+
+**Les invités ne voient rien d'autre** : pas de compte, ni recherche, ni réglages, ni export, ni IA, ni historique ; les liens vers des pages non partagées sont grisés. Ce qu'ils écrivent est nettoyé par le serveur, ce qu'ils suppriment va dans votre corbeille.
+
+**Mise en route.** Le partage est désactivé tant que `CARNET_SHARE_PORT` n'est pas défini. Carnet ouvre alors un **second port qui ne répond qu'aux liens** (`/s/<jeton>/…`). N'exposez **que ce port**, derrière un proxy inverse en HTTPS, avec `CARNET_SHARE_ORIGIN` (l'URL publique) et `CARNET_SHARE_TRUSTED_PROXY` (l'IP du proxy, seul pair accepté). Jetons aléatoires de 128 bits stockés hachés, limites de débit, blocage après des liens erronés répétés, envois plafonnés.
+
+<details>
+<summary>Limites connues</summary>
+
+- Le texte en direct d'une page partagée montre le **libellé** des mentions de pages non partagées (les pages elles-mêmes restent inaccessibles).
+- Le texte tapé juste avant une écriture externe par l'API peut finir dans une *copie conservée* (*Restaurer ma copie* l'ajoute à la page) plutôt que dans la page.
+- Une session en direct commencée avec du texte ne peut pas enregistrer une page entièrement vidée.
+- Les lectures invité ralentissent quand une base partagée grossit.
+
+Détails : [docs/api.md](docs/api.md#shares-and-live-co-editing).
+</details>
 
 ## API
 

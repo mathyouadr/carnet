@@ -5,9 +5,9 @@
 # Carnet
 
 **The Notion experience, on your own server.**
-Block editor · nested pages · databases with table, board, list, gallery and calendar views · Google-Docs-style toolbar · reading mode · Obsidian & Notion import · Markdown export · a JSON API.
+Block editor · nested pages · databases with table, board, list, gallery and calendar views · **share links with live co-editing** · Google-Docs-style toolbar · reading mode · Obsidian & Notion import · Markdown export · a JSON API.
 
-[Quick start](#-quick-start) · [Features](#-features) · [Import](#-coming-from-obsidian-notion-or-joplin) · [API](#-api) · [Configuration](#%EF%B8%8F-configuration) · [Français](README.fr.md)
+[Quick start](#-quick-start) · [Features](#-features) · [Sharing](#-sharing-and-live-co-editing) · [Import](#-coming-from-obsidian-notion-or-joplin) · [API](#-api) · [Configuration](#%EF%B8%8F-configuration) · [Français](README.fr.md)
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?logo=python&logoColor=white)
 ![Server dependencies](https://img.shields.io/badge/server%20dependencies-0-success)
@@ -74,6 +74,11 @@ Carnet (French for *notebook*) takes the best of the three:
 - Rows open in a **side peek** with their properties above the content, or as a full page.
 - Inline databases inside any page; CSV export.
 
+**Sharing and live co-editing**
+- Share any page, and everything under it, with **anyone who has the link**: a read link or an edit link, revocable in one click.
+- People on the page write **at the same time**, with coloured cursors, names and a presence row, Google-Docs style.
+- Guests need no account and see only what you shared. See [Sharing](#-sharing-and-live-co-editing).
+
 **AI assistant (optional)**
 - Notion-AI style: select text and click **✨ Ask AI**, type `/ai`, or press Space on an empty line.
 - Improve, fix spelling, shorten, lengthen, simplify, explain, translate, summarize, continue writing, or ask anything.
@@ -115,9 +120,15 @@ CARNET_PASSWORD=your-password python3 -m carnet
 
 To keep it running, see [`deploy/carnet.service`](deploy/carnet.service) (systemd) and [`deploy/nginx.conf`](deploy/nginx.conf) (HTTPS reverse proxy).
 
-### Windows app
+### Desktop app (Windows and Linux)
 
-[`desktop/`](desktop/) holds a small native app for Windows (Tauri, ~3 MB installer, no admin rights): Carnet in its own window, with its own taskbar icon, and links to other sites opening in your browser. Get the installer from the **Desktop** workflow or a `desktop-v*` release, then enter your server address on first launch.
+[`desktop/`](desktop/) holds a small native app built with Tauri: Carnet in its own window, with its own icon, and links to other sites opening in your browser. Download it from the [releases](https://github.com/mathyouadr/carnet/releases) (`desktop-v*`), then enter your server address on first launch:
+
+| Windows | Linux |
+|---|---|
+| `Carnet_x.y.z_x64-setup.exe` (~3 MB, no admin rights) | `Carnet_x.y.z_amd64.AppImage` (any distribution) or `.deb` (Debian, Ubuntu, Mint) |
+
+The app **updates itself** from the GitHub releases (signed packages, a *Restart now / Later* prompt).
 
 ## 📥 Coming from Obsidian, Notion or Joplin
 
@@ -184,19 +195,52 @@ Environment variables (or a `.env` file next to where you start it):
 | `CARNET_AI_KEY` / `CARNET_AI_MODEL` | / `hermes-agent` | Bearer key (stays on the server) and model name sent to that endpoint. |
 | `CARNET_AI_NAME` / `CARNET_AI_SYSTEM` / `CARNET_AI_TIMEOUT` | `AI` / / `120` | Name shown in the UI, extra system prompt (`@/path` reads a file), seconds. |
 | `CARNET_GRAMMAR_URL` / `CARNET_GRAMMAR_LANG` | / `auto` | [LanguageTool](https://languagetool.org) server for the spelling and grammar checker (no AI). Empty = no checker. |
-| `CARNET_SHARE_PORT` | *(off)* | Second listener for [share links](#-sharing). Off unless set. |
+| `CARNET_SHARE_PORT` | *(off)* | Second listener for [share links](#-sharing-and-live-co-editing). Off unless set. |
 | `CARNET_SHARE_HOST` / `CARNET_SHARE_ORIGIN` / `CARNET_SHARE_TRUSTED_PROXY` | `127.0.0.1` / / | Share listen address, public URL (`https://…`), and the proxy's IP. |
 | `CARNET_SHARE_MAX_UPLOAD_MB` / `CARNET_SHARE_QUOTA_MB` | `20` / `500` | Largest guest upload; total guest uploads per share. |
 | `CARNET_EXTRA_HEAD` / `CARNET_EXTRA_BODY` | | HTML injected in the page (`@/path/file.html` reads a file) — e.g. to re-theme Carnet with its CSS variables (`--cn-bg`, `--cn-fg`, `--cn-accent`…). `<script>` tags work (they get the page's CSP nonce); inline `onclick=` attributes don't. |
 
-## 🔗 Sharing
+## 🔗 Sharing and live co-editing
 
-A page (and everything under it) can be shared with anyone who has the link: *⋯ → Share*, with a **read** or an **edit** link.
-Edit-link visitors co-edit the page text live with you, with coloured cursors. Guests get no account and see nothing else: no search, settings, export or AI.
+Click **Share** in the top bar of a page and turn on a link:
 
-Sharing is off until `CARNET_SHARE_PORT` is set. Carnet then starts a second listener that answers only share links (`/s/<token>/…`). Expose **only that port**, through a reverse proxy with HTTPS, and set `CARNET_SHARE_ORIGIN` to the public URL and `CARNET_SHARE_TRUSTED_PROXY` to the proxy's IP. Your main Carnet port stays private.
+| Link | The guest can |
+|---|---|
+| **Read** | read the page and everything under it, download its files, watch edits appear live |
+| **Edit** | do what you can, inside that page only: write, create and delete sub-pages, add database rows, upload files |
 
-Known limits: a shared page shows the label (not the page) of mentions of pages that are not shared; text typed in the instant before an outside API write can land in a "kept copy"; a live session that started with text cannot save a fully emptied document; guest reads slow down as a database grows. Details: [docs/api.md](docs/api.md#shares-and-live-co-editing).
+People on an edit link write in the page **with you, in real time**: coloured cursors with first names, a presence row under the title, each person undoing only their own edits. Turning a link off disconnects its guests at once. *Settings → Shares* lists every active link with its last visit.
+
+**Guests see nothing else.** No account, no search, no settings, no export, no AI, no history; links to pages that are not shared are greyed out. What a guest writes is cleaned on the server, and what they delete goes to your trash.
+
+### Turning it on
+
+Sharing is off until `CARNET_SHARE_PORT` is set. Carnet then opens a **second listener that only answers share links** (`/s/<token>/…`); every other route is a 404 there.
+
+```
+Internet ──HTTPS──▶ reverse proxy ──▶ share port (CARNET_SHARE_PORT)   share links only
+                                      main port  (CARNET_PORT)         stays private
+```
+
+```bash
+CARNET_SHARE_PORT=8045
+CARNET_SHARE_HOST=192.168.1.10                 # where the proxy can reach it
+CARNET_SHARE_ORIGIN=https://share.example.org  # the public URL, used to build the links
+CARNET_SHARE_TRUSTED_PROXY=192.168.1.20        # the proxy's IP: the only peer accepted
+```
+
+Expose **only the share port**. Tokens are random (128 bits) and stored hashed; guests are rate-limited, locked out after repeated bad links, and their uploads are capped (`CARNET_SHARE_MAX_UPLOAD_MB`, `CARNET_SHARE_QUOTA_MB`).
+
+<details>
+<summary>Known limits</summary>
+
+- The live text of a shared page shows the **label** of mentions of pages that are not shared (the pages themselves stay unreachable).
+- Text typed in the instant before an outside API write may end up in a *kept copy* (*Restore my copy* appends it back) rather than in the page.
+- A live session that started with text cannot save a completely emptied page.
+- Guest reads slow down as a shared database grows.
+
+Details: [docs/api.md](docs/api.md#shares-and-live-co-editing).
+</details>
 
 ## ✨ AI assistant
 
@@ -242,13 +286,13 @@ CARNET_GRAMMAR_URL=https://api.languagetool.org
 
 ## 🧱 How it's built
 
-- **Server**: Python standard library only — `http.server`, `sqlite3` (FTS5 for search), one process. [`carnet/`](carnet)
+- **Server**: Python standard library only — `http.server`, `sqlite3` (FTS5 for search), one process. Live co-editing relays [Yjs](https://yjs.dev) updates over server-sent events without parsing them. [`carnet/`](carnet)
 - **Web app**: React + [BlockNote](https://www.blocknotejs.org) (ProseMirror) + KaTeX, built by Vite into static files. [`web/`](web)
 - **Storage**: pages are BlockNote JSON blocks in SQLite; Markdown is the import / export / API format ([`carnet/markdown.py`](carnet/markdown.py)).
 
 ## Roadmap
 
-Real-time collaboration, offline editing with sync, public sharing links, formulas and rollups in databases, a web clipper. Ideas and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Offline editing with sync, live sync of database views, formulas and rollups in databases, a web clipper. Ideas and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
