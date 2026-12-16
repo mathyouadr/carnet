@@ -34,9 +34,9 @@ function setCacheState(offline: boolean, at?: number) {
 // Writes go out one at a time, in order: a new select option must reach the server before the row using it.
 let queue: Promise<unknown> = Promise.resolve();
 
-function call<T = any>(method: string, path: string, body?: any): Promise<T> {
-  if (method === "GET") return send<T>(method, path, body);
-  const p = queue.then(() => send<T>(method, path, body));
+function call<T = any>(method: string, path: string, body?: any, headers?: Record<string, string>): Promise<T> {
+  if (method === "GET") return send<T>(method, path, body, headers);
+  const p = queue.then(() => send<T>(method, path, body, headers));
   queue = p.catch(() => undefined);
   return p;
 }
@@ -58,13 +58,13 @@ async function timed<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): P
   }
 }
 
-async function send<T = any>(method: string, path: string, body?: any): Promise<T> {
+async function send<T = any>(method: string, path: string, body?: any, headers?: Record<string, string>): Promise<T> {
   return timed(TIMEOUT_MS, async (signal) => {
     let res: Response;
     try {
       res = await fetch(BASE + path, {
         method,
-        headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+        headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         credentials: "same-origin",
         signal,
@@ -89,7 +89,7 @@ async function send<T = any>(method: string, path: string, body?: any): Promise<
 
 export const api = {
   get: <T = any>(p: string) => call<T>("GET", p),
-  post: <T = any>(p: string, b: any = {}) => call<T>("POST", p, b),
+  post: <T = any>(p: string, b: any = {}, headers?: Record<string, string>) => call<T>("POST", p, b, headers),
   del: <T = any>(p: string, b?: any) => call<T>("DELETE", p, b),
   async upload(file: File | Blob, name: string, pageId?: string): Promise<{ url: string }> {
     return timed(UPLOAD_TIMEOUT_MS, async (signal) => {
@@ -124,6 +124,20 @@ export const api = {
     }).catch(() => undefined);
   },
 };
+
+/** Raw-bytes POST for the collab relay. Not queued: live updates must not wait behind content saves.
+ *  No answer at all (network failure or timeout) rejects with ApiError status 0; any HTTP answer resolves. */
+export async function postRaw(path: string, bytes: Uint8Array, headers: Record<string, string> = {}): Promise<Response> {
+  try {
+    return await timed(TIMEOUT_MS, (signal) => fetch(BASE + path, {
+      method: "POST", body: bytes as BodyInit, credentials: "same-origin", signal,
+      headers: { "Content-Type": "application/octet-stream", ...headers },
+    }));
+  } catch (e: any) {
+    if (e instanceof ApiError) throw e;
+    throw new ApiError(0, e?.message || "network error");
+  }
+}
 
 /** Logout: drop the offline copy of the pages and files (the app shell stays, it holds no data). */
 export async function forgetOffline(): Promise<void> {
