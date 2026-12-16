@@ -527,5 +527,111 @@ class FixRound1Tests(ShareCase):
         self.assertEqual(touch.call_count, 1)
 
 
+class FixRound2Tests(ShareCase):
+    """Review fix round 2: snippets and previews from blanked content (I3), guest writes keep hidden values,
+    /init needs an edit link, relation filters ignored for guests."""
+
+    def para(self, *inline):
+        return [{"id": "x1", "type": "paragraph", "props": {}, "children": [], "content": list(inline)}]
+
+    def text(self, t):
+        return {"type": "text", "text": t, "styles": {}}
+
+    def mention(self, pid, title):
+        return {"type": "pageMention", "props": {"pageId": pid, "title": title}}
+
+    def test_F1_backlink_snippet_carries_no_outside_title(self):
+        self.store.update(self.grand, {"content": self.para(
+            self.text("see "), self.mention(self.child, "Child"), self.text(" and "),
+            self.mention(self.outside, "OutsideSecretTitle"))})
+        self.assertIn("OutsideSecretTitle", self.store.page(self.child)["backlinks"][0]["snippet"])   # owner: real
+        st, _, body = self.read("GET", f"/api/pages/{self.child}")
+        bl = json.loads(body)["backlinks"]
+        self.assertEqual(st, 200)
+        self.assertEqual([b["id"] for b in bl], [self.grand])
+        self.assertIn("see", bl[0]["snippet"])
+        self.assertNotIn("OutsideSecretTitle", bl[0]["snippet"])
+        self.assertNotIn("OutsideSecretTitle", body.decode())
+
+    def test_F1_row_preview_carries_no_outside_title_on_rows_and_db_page(self):
+        db = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root,
+                                "schema": {"title_name": "Name", "properties": []}})["id"]
+        row = self.store.create({"title": "r", "parent_id": db})["id"]
+        self.store.update(row, {"content": self.para(self.text("ref "), self.mention(self.outside,
+                                                                                     "OutsideSecretTitle"))})
+        self.assertIn("OutsideSecretTitle", self.store.rows(db)[0]["preview"])                     # owner: real
+        st, _, body = self.read("GET", f"/api/databases/{db}/rows")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["results"][0]["preview"], "ref")
+        st, _, body = self.read("GET", f"/api/pages/{db}")
+        self.assertNotIn("OutsideSecretTitle", body.decode())
+        self.assertEqual(json.loads(body)["rows"][0]["preview"], "ref")
+
+    def test_F2_guest_save_keeps_the_real_outside_title(self):
+        self.store.update(self.child, {"content": self.para(self.mention(self.outside, "OutsideRealTitle"))})
+        st, _, body = self.edit("GET", f"/api/pages/{self.child}")
+        content = json.loads(body)["content"]
+        self.assertNotIn("OutsideRealTitle", body.decode())
+        st, _, body = self.edit("POST", f"/api/pages/{self.child}", {"content": content})
+        self.assertEqual(st, 200, body)
+        self.assertIn('"title": "Outside"', json.dumps(self.store.page(self.child)["content"]))   # the page's real title
+        # a client that sends a made-up title does not overwrite the real one either
+        forged = self.para(self.mention(self.outside, "ForgedTitle"))
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}", {"content": forged})[0], 200)
+        stored = json.dumps(self.store.page(self.child)["content"])
+        self.assertIn('"title": "Outside"', stored)
+        self.assertNotIn("ForgedTitle", stored)
+
+    def test_F2_guest_save_keeps_relations_to_outside_pages(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": ""}]}})["id"]
+        row = self.store.create({"title": "row", "parent_id": rdb,
+                                 "props": {"rel1": [self.outside, self.child]}})["id"]
+        self.assertEqual(json.loads(self.edit("GET", f"/api/pages/{row}")[2])["props"], {"rel1": [self.child]})
+        st, _, body = self.edit("POST", f"/api/pages/{row}", {"title": "row2", "props": {}})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.store.page(row)["title"], "row2")
+        self.assertEqual(self.store.page(row)["props"], {"rel1": [self.outside]})
+
+    def test_F2_guest_save_of_a_row_in_an_outside_database_keeps_its_values(self):
+        odb = self.store.create({"title": "Secret", "kind": "database", "parent_id": self.top,
+                                 "schema": {"title_name": "Name", "properties": [
+                                     {"id": "x", "name": "X", "type": "text"}]}})["id"]
+        row = self.store.create({"title": "r", "parent_id": odb, "props": {"x": "hidden value"}})["id"]
+        _, tok = self.store.create_share(row, "edit")
+        st, _, _ = self.sreq("POST", f"/s/{tok}/api/pages/{row}", {"title": "r2", "props": {}})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.store.page(row)["props"], {"x": "hidden value"})
+
+    def test_F2_guest_schema_keeps_a_hidden_relation_target(self):
+        other = self.store.create({"title": "Other", "kind": "database", "parent_id": self.top,
+                                   "schema": {"title_name": "Name", "properties": []}})["id"]
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": other}]}})["id"]
+        schema = json.loads(self.edit("GET", f"/api/pages/{rdb}")[2])["schema"]
+        self.assertEqual(schema["properties"][0]["database_id"], "")
+        self.assertEqual(self.edit("POST", f"/api/pages/{rdb}", {"schema": schema})[0], 200)
+        self.assertEqual(self.store.page(rdb)["schema"]["properties"][0]["database_id"], other)
+
+    def test_F3_init_needs_an_edit_link_awareness_does_not(self):
+        st, _, body = self.read("POST", f"/api/collab/{self.child}/init", {})
+        self.assertEqual(st, 403)
+        st, _, body = self.read("POST", f"/api/collab/{self.child}/awareness", {"data": ""})
+        self.assertNotIn(b"read-only", body)
+
+    def test_F4_relation_filters_are_ignored_for_guests(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": ""}]}})["id"]
+        self.store.create({"title": "linked", "parent_id": rdb, "props": {"rel1": [self.outside]}})
+        self.store.create({"title": "plain", "parent_id": rdb})
+        for key in ("rel1", "Link"):
+            st, _, body = self.read("GET", f"/api/databases/{rdb}/rows?{key}={self.outside}")
+            self.assertEqual(st, 200)
+            self.assertEqual(sorted(r["title"] for r in json.loads(body)["results"]), ["linked", "plain"], key)
+
+
 if __name__ == "__main__":
     unittest.main()

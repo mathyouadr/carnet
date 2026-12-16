@@ -18,15 +18,29 @@ import urllib.parse
 from http import HTTPStatus
 
 from . import __version__
+from . import markdown as md
 from . import server as srv
 from .api import dumps
 from .sanitize import clean_blocks, safe_href
-from .store import Invalid
+from .store import Invalid, _loads
 
 log = logging.getLogger("carnet")
 MB = 1024 * 1024
 MAX_GUEST_JSON = 8 * MB                       # a guest's JSON body (page content included)
 PAGE_REF_TYPES = ("pageMention", "pageLink", "database")   # content nodes that point at a page by props.pageId
+
+
+def _ref_nodes(node):
+    """Every content node that points at a page (see PAGE_REF_TYPES), at any depth."""
+    if isinstance(node, list):
+        for x in node:
+            yield from _ref_nodes(x)
+    elif isinstance(node, dict):
+        if node.get("type") in PAGE_REF_TYPES:
+            yield node
+        for v in node.values():
+            if isinstance(v, (list, dict)):
+                yield from _ref_nodes(v)
 TOKEN_RX = re.compile(r"/s/([A-Za-z0-9_-]{22})(/.*)?")
 TOKEN_IN_LOG = re.compile(r"/s/[A-Za-z0-9_-]{22}")
 PAGE_ROUTE = re.compile(r"/p/[a-z0-9]{4,32}")
@@ -316,7 +330,8 @@ class ShareAPI:
             own = page["database"].get("schema") or {}
         else:
             own = page.get("schema") or {} if page.get("kind") == "database" else {}
-        out["backlinks"] = [b for b in page.get("backlinks", []) if b["id"] in ids]
+        out["backlinks"] = [{**b, "snippet": md.ref_snippet(self._stored_blocks(b["id"]), page["id"])}
+                            for b in page.get("backlinks", []) if b["id"] in ids]
         out["children"] = [c for c in page.get("children", []) if c["id"] in ids]
         out["path"] = self._cut(page.get("path") or [])
         out = self._tidy(out, ids)
@@ -334,47 +349,112 @@ class ShareAPI:
                                    "schema": {"title_name": "", "properties": []}}
                 out.pop("props", None)                   # the row's values mean what that schema says
         if "rows" in out:
-            out["rows"] = [{**r, "props": self._props(r.get("props") or {}, own)}
-                           for r in out["rows"] if r.get("id") in ids]
+            out["rows"] = [self._narrow_row(r, own) for r in out["rows"] if r.get("id") in ids]
         return out
 
     def _blank_refs(self, node, ids) -> None:
         """Titles of pages outside the tree are blanked wherever a block or inline node points at one. The node and
         its pageId stay, so the web app can grey the reference out."""
-        if isinstance(node, list):
-            for x in node:
-                self._blank_refs(x, ids)
-        elif isinstance(node, dict):
-            if node.get("type") in PAGE_REF_TYPES:
-                props = node.get("props") if isinstance(node.get("props"), dict) else {}
-                if props.get("pageId") not in ids:
-                    if "title" in props:
-                        props["title"] = ""
-                    if "title" in node:
-                        node["title"] = ""
-            for v in node.values():
-                if isinstance(v, (list, dict)):
-                    self._blank_refs(v, ids)
+        for n in _ref_nodes(node):
+            props = n.get("props") if isinstance(n.get("props"), dict) else {}
+            if props.get("pageId") not in ids:
+                if "title" in props:
+                    props["title"] = ""
+                if "title" in n:
+                    n["title"] = ""
+
+    def _stored_blocks(self, pid) -> list:
+        """A page's stored content as a guest may see it: sanitised, outside titles blanked. Snippets and previews
+        are computed from this, never from the stored text column."""
+        r = self.s.q1("SELECT content FROM pages WHERE id=?", (pid,))
+        try:
+            blocks = clean_blocks(_loads(r["content"], [])) if r else []
+        except Invalid:
+            return []
+        self._blank_refs(blocks, self.ids())
+        return blocks
+
+    def _narrow_row(self, r: dict, schema: dict) -> dict:
+        return {**r, "props": self._props(r.get("props") or {}, schema),
+                "preview": md.to_text(self._stored_blocks(r["id"]))[:240]}
+
+    def _fill_outside_titles(self, blocks) -> None:
+        """Guest writes: a mention of a page outside the tree takes its title from the store, whatever the client
+        sent (the guest saw it blank). Other page-pointing nodes carry no title."""
+        ids = self.ids()
+        for n in _ref_nodes(blocks):
+            props = n.get("props") if isinstance(n.get("props"), dict) else {}
+            pid = props.get("pageId")
+            if pid in ids:
+                continue
+            if n.get("type") == "pageMention":
+                row = self.s.q1("SELECT title FROM pages WHERE id=?", (pid,)) if pid else None
+                props["title"] = (row["title"] or "") if row else ""
+            else:
+                props.pop("title", None)
 
     def _safe_props(self, props, db_id):
-        """URL values pass the same rule as the browser's (web/src/safe.ts); other types are cleaned by the store."""
+        """Guest property values: URL values pass the browser's rule (web/src/safe.ts); relation values keep only
+        pages of the tree (others are the owner's and stay stored, see _keep_hidden_relations)."""
         if not isinstance(props, dict) or not db_id:
             return props
         db = self.s.q1("SELECT * FROM pages WHERE id=? AND kind='database'", (db_id,))
         if db is None:
             return props
-        urls = [p for p in self.s.schema_of(db)["properties"] if p.get("type") == "url"]
-        keys = {p["id"] for p in urls} | {p["name"].lower() for p in urls}
+        defs = self.s.schema_of(db)["properties"]
+        urls = {p["id"] for p in defs if p.get("type") == "url"} | \
+               {p["name"].lower() for p in defs if p.get("type") == "url"}
+        rels = {p["id"] for p in defs if p.get("type") == "relation"} | \
+               {p["name"].lower() for p in defs if p.get("type") == "relation"}
+        ids = self.ids()
         out = {}
         for k, v in props.items():
-            if (k in keys or str(k).lower() in keys) and isinstance(v, str):
+            if (k in urls or str(k).lower() in urls) and isinstance(v, str):
                 v = safe_href(v) or None
+            elif (k in rels or str(k).lower() in rels) and isinstance(v, list):
+                v = [x for x in v if x in ids]
             out[k] = v
         return out
+
+    def _keep_hidden_relations(self, props, row, schema, ids) -> dict:
+        """A guest's props replace the stored ones, so the relation values that point outside the tree (hidden from
+        the guest) are carried over from the stored row."""
+        stored = _loads(row["props"], {})
+        stored = stored if isinstance(stored, dict) else {}
+        out = dict(props)
+        for p in schema.get("properties", []):
+            if p.get("type") != "relation":
+                continue
+            k = p["id"]
+            cur = out.get(k) if isinstance(out.get(k), list) else []
+            old = stored.get(k) if isinstance(stored.get(k), list) else []
+            merged = [x for x in cur if x in ids] + [x for x in old if x not in ids and x not in cur]
+            if merged:
+                out[k] = merged
+            else:
+                out.pop(k, None)
+        return out
+
+    def _keep_hidden_targets(self, schema, row, ids):
+        """A guest's schema replaces the stored one: a relation property whose target database is outside the tree
+        keeps that target (the guest can't see it, so it can't send it back)."""
+        if not isinstance(schema, dict) or not isinstance(schema.get("properties"), list):
+            return schema
+        stored = {p.get("id"): p for p in self.s.schema_of(row)["properties"]}
+        props = []
+        for p in schema["properties"]:
+            if isinstance(p, dict) and p.get("type") == "relation" and p.get("database_id") not in ids:
+                old = stored.get(p.get("id"), {})
+                hidden = old.get("database_id") if old.get("type") == "relation" and \
+                    old.get("database_id") not in ids else ""
+                p = {**p, "database_id": hidden}
+            props.append(p)
+        return {**schema, "properties": props}
 
     def _clean_write(self, body: dict, db_id) -> dict:
         if "content" in body:
             body["content"] = clean_blocks(body["content"])
+            self._fill_outside_titles(body["content"])
         if "props" in body:
             body["props"] = self._safe_props(body["props"], db_id)
         return body
@@ -432,11 +512,18 @@ class ShareAPI:
 
     def db_rows(self, q, b, pid):
         self.guard(pid)
+        db = self.s._row(pid)
+        schema = self.s.schema_of(db)
+        hidden = set()                                   # relation filters would test hidden targets: ignored
+        for p in schema["properties"]:
+            if p.get("type") == "relation":
+                hidden |= {p["id"], p["name"].lower()}
+        q = {k: v for k, v in q.items() if k not in hidden and k.lower() not in hidden}
         status, out = self.app.api.handle("GET", f"/api/databases/{pid}/rows", q, {})
         if status == 200:
-            schema = out["schema"]
-            out = {"schema": self._schema(schema, self.ids()),
-                   "results": [{**r, "props": self._props(r.get("props") or {}, schema)} for r in out["results"]]}
+            ids = self.ids()
+            out = {"schema": self._schema(out["schema"], ids),
+                   "results": [self._narrow_row(r, schema) for r in out["results"] if r.get("id") in ids]}
         return status, out
 
     # ------------------------------------------------------------------ writes (edit links only)
@@ -448,8 +535,19 @@ class ShareAPI:
 
     def update_page(self, q, b, pid):
         self.guard(pid, write=True)
-        parent = self.s.q1("SELECT parent_id FROM pages WHERE id=?", (pid,))["parent_id"]
+        row = self.s._row(pid)
+        parent = row["parent_id"]
+        ids = self.ids()
         body = self._clean_write({k: b[k] for k in UPDATE_KEYS if k in b}, parent)
+        if "schema" in body:
+            body["schema"] = self._keep_hidden_targets(body["schema"], row, ids)
+        if "props" in body:
+            if parent and parent not in ids:             # a row whose database is outside: its values stay hidden
+                body.pop("props")
+            else:
+                db = self.s.q1("SELECT * FROM pages WHERE id=? AND kind='database'", (parent,)) if parent else None
+                if db is not None:
+                    body["props"] = self._keep_hidden_relations(body["props"], row, self.s.schema_of(db), ids)
         return self._write("POST", f"/api/pages/{pid}", body)
 
     def move_page(self, q, b, pid):
@@ -628,7 +726,7 @@ class ShareHandler(srv.Handler):
                 return self.collab(sub, pid, share)
             finally:
                 self.limits.close_stream(ip, pid)
-        api.guard(pid, write=sub in ("/update", "/compact"))
+        api.guard(pid, write=sub in ("/init", "/update", "/compact"))   # awareness (ephemeral) stays open to read links
         return self.collab(sub, pid, share)
 
     def _upload(self, share):
