@@ -927,9 +927,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.json(200, {"matches": matches})
 
     # ------------------------------------------------------------------ uploads & files
-    def upload(self, limit=None, relative=False):
-        """``limit``: the most bytes accepted (default CARNET_MAX_UPLOAD_MB). ``relative``: the URL is returned
-        without its leading slash (the share entry's guests resolve it under their own /s/<token>/ base)."""
+    def upload(self, limit=None):
+        """``limit``: the most bytes accepted (default CARNET_MAX_UPLOAD_MB)."""
         name = urllib.parse.unquote(self.headers.get("X-Filename") or "file")
         if limit is None:
             limit = self.app.c.max_upload_mb * 1024 * 1024
@@ -946,8 +945,6 @@ class Handler(BaseHTTPRequestHandler):
                                      self.headers.get("X-Page-Id") or None)
         finally:
             tmp.unlink(missing_ok=True)
-        if relative:
-            url = url.lstrip("/")
         return self.json(200, {"url": url, "name": name, "size": size})
 
     def import_upload(self, query):

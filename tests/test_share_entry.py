@@ -287,9 +287,10 @@ class UploadTests(ShareCase):
                                 data=b"hello")
         self.assertEqual(st, 200, body)
         url = json.loads(body)["url"]
-        self.assertFalse(url.startswith("/"), url)
-        st, _, data = self.edit("GET", "/" + url)
+        self.assertTrue(url.startswith("/files/") and url.endswith("/a.txt"), url)   # the canonical form
+        st, _, data = self.sreq("GET", f"/s/{self.read_tok}{url}")                 # what fileUrl() requests
         self.assertEqual((st, data), (200, b"hello"))
+        self.assertEqual(self.sreq("GET", url)[0], 404)                              # un-prefixed: not allowlisted
 
     def test_upload_to_outside_page_or_by_read_link_refused(self):
         self.assertEqual(self.edit("POST", "/api/files", headers={"X-Page-Id": self.outside}, data=b"x")[0], 404)

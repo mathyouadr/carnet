@@ -552,7 +552,7 @@ class ShareHandler(srv.Handler):
         api.guard(pid, write=True)
         cfg = self.app.c
         left = cfg.share_quota_mb * MB - api.quota_used()
-        return self.upload(limit=min(cfg.share_max_upload_mb * MB, max(left, 0)), relative=True)
+        return self.upload(limit=min(cfg.share_max_upload_mb * MB, max(left, 0)))
 
     def _guest_body(self) -> dict:
         try:
