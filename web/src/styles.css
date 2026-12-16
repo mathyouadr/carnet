@@ -1010,11 +1010,26 @@ html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color
 .cn-guest-name-btns { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* owner share UI: Share button, popover, Shares page, sidebar marker */
-.cn-share-btn { height: 30px; padding: 0 10px; font-size: 13px; }
-.cn-share-pop { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-.cn-share-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.cn-share-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
-.cn-share-copy { height: 28px; padding: 0 8px; font-size: 12px; }
+.cn-share-btn { height: 28px; padding: 0 8px; border: 0; border-radius: var(--cn-radius); background: transparent; color: var(--cn-fg); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.cn-share-btn:hover, .cn-share-btn.open { background: var(--cn-hover); }
+.cn-share-pop { padding: 6px 4px; display: flex; flex-direction: column; gap: 2px; }
+.cn-share-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px 8px; font-size: 12px; font-weight: 500; color: var(--cn-fg-2); }
+.cn-share-row { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px; border-radius: var(--cn-radius); }
+.cn-share-line { display: flex; align-items: center; gap: 10px; }
+.cn-share-ic { width: 28px; height: 28px; border-radius: 6px; background: var(--cn-bg-3); color: var(--cn-fg-2); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.cn-share-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.cn-share-txt b { font-size: 14px; font-weight: 500; }
+.cn-share-txt small { font-size: 12px; color: var(--cn-fg-2); }
+.cn-switch { width: 30px; height: 18px; border-radius: 9px; border: 0; padding: 2px; background: var(--cn-line-2); flex-shrink: 0; transition: background .15s; display: inline-flex; }
+.cn-switch i { width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.cn-switch.on { background: var(--cn-accent); }
+.cn-switch.on i { transform: translateX(12px); }
+.cn-switch:disabled { opacity: .6; }
+.cn-share-link { display: flex; align-items: center; gap: 2px; margin-left: 38px; border: 1px solid var(--cn-line-2); border-radius: var(--cn-radius); background: var(--cn-bg-2); padding-right: 2px; }
+.cn-share-link input { flex: 1; min-width: 0; height: 28px; border: 0; background: transparent; color: var(--cn-fg-2); font-size: 12px; padding: 0 8px; outline: none; text-overflow: ellipsis; }
+.cn-share-link .cn-icon-btn { width: 24px; height: 24px; }
+.cn-share-link.miss { padding: 4px 8px; font-size: 12px; color: var(--cn-fg-2); justify-content: space-between; gap: 8px; }
+.cn-share-link.miss button { border: 0; background: none; color: var(--cn-accent); font-size: 12px; white-space: nowrap; padding: 0; }
 .cn-share-above { display: flex; align-items: center; gap: 6px; background: none; border: 0; padding: 4px 0; font-size: 13px; color: var(--cn-fg); cursor: pointer; text-align: left; }
 .cn-shares-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .cn-shares-table th, .cn-shares-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--cn-line); }

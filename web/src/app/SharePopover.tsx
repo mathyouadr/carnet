@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Copy, Link2, Share2 } from "lucide-react";
+import { Copy, Eye, Globe, Pencil, Share2 } from "lucide-react";
 import { api, Page } from "../api";
 import { useApp } from "./store";
 import { t } from "../i18n";
@@ -59,25 +59,36 @@ export function SharePopover({ page, anchor, onClose }: { page: Page; anchor: HT
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
 
-  const kinds = [["read", "Anyone with the link can read"], ["edit", "Anyone with the link can edit"]] as const;
+  const kinds = [
+    ["read", "Anyone with the link can read", "View only, no account needed", Eye],
+    ["edit", "Anyone with the link can edit", "Edit the page together, live", Pencil],
+  ] as const;
   return (
-    <Popover anchor={anchor} onClose={onClose} width={300} placement="bottom-end">
+    <Popover anchor={anchor} onClose={onClose} width={400} placement="bottom-end">
       <div className="cn-share-pop">
-        {kinds.map(([kind, label]) => {
+        <div className="cn-share-head"><Globe size={15} /> <span>{t("Share to the web")}</span></div>
+        {kinds.map(([kind, label, hint, Icon]) => {
           const mine = own(kind);
           const url = mine ? linkFor(localStorage, mine.id) : null;
           return (
             <div key={kind} className="cn-share-row">
-              <label className="cn-share-switch">
-                <input type="checkbox" checked={!!mine} disabled={busy} onChange={() => toggle(kind)} />
-                <span>{t(label)}</span>
-              </label>
-              {mine && (
-                <button type="button" className="cn-btn cn-share-copy" disabled={busy} onClick={() => copy(kind)}
-                  title={url ? t("Copy link") : t("Link not stored here: create a new one to copy it.")}>
-                  {url ? <Copy size={14} /> : <Link2 size={14} />} <span>{url ? t("Copy link") : t("New link")}</span>
-                </button>
-              )}
+              <div className="cn-share-line">
+                <span className="cn-share-ic"><Icon size={16} /></span>
+                <span className="cn-share-txt"><b>{t(label)}</b><small>{t(hint)}</small></span>
+                <button type="button" role="switch" aria-checked={!!mine} aria-label={t(label)} disabled={busy}
+                  className={`cn-switch ${mine ? "on" : ""}`} onClick={() => toggle(kind)}><i /></button>
+              </div>
+              {mine && (url ? (
+                <div className="cn-share-link">
+                  <input readOnly value={url} onFocus={(e) => e.currentTarget.select()} onClick={(e) => e.currentTarget.select()} aria-label={t("Link")} />
+                  <button type="button" className="cn-icon-btn" disabled={busy} onClick={() => copy(kind)} title={t("Copy link")}><Copy size={14} /></button>
+                </div>
+              ) : (
+                <div className="cn-share-link miss">
+                  <span>{t("Link not stored here: create a new one to copy it.")}</span>
+                  <button type="button" disabled={busy} onClick={() => copy(kind)}>{t("New link")}</button>
+                </div>
+              ))}
             </div>
           );
         })}

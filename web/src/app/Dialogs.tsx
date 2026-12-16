@@ -288,7 +288,7 @@ export function SettingsModal({ onClose, onShares }: { onClose: () => void; onSh
         </section>
         <section className="cn-about">
           <h3>{t("About")}</h3>
-          <p className="cn-muted">Carnet {BOOT.version} — <a href="https://github.com/mathyouadr/carnet" target="_blank" rel="noreferrer">github.com/mathyouadr/carnet</a> · AGPL-3.0</p>
+          <p className="cn-muted">Carnet {BOOT.version}{(window as any).carnetDesktop ? ` · ${t("desktop app")} ${(window as any).carnetDesktop.version}` : ""} — <a href="https://github.com/mathyouadr/carnet" target="_blank" rel="noreferrer">github.com/mathyouadr/carnet</a> · AGPL-3.0</p>
           <p className="cn-muted">{LANG === "fr" ? "Raccourcis" : "Shortcuts"} : Ctrl+K {t("Search").toLowerCase()} · Ctrl+Alt+N {t("New page").toLowerCase()} · Ctrl+Shift+L {t("Read").toLowerCase()}/{t("Edit").toLowerCase()} · / {LANG === "fr" ? "commandes" : "commands"} · @ {t("Mention a page").toLowerCase()}</p>
           {BOOT.protected && <button type="button" className="cn-btn" onClick={async () => { await api.post("/api/logout"); await forgetOffline(); location.reload(); }}><LogOut size={15} /> {t("Log out")}</button>}
         </section>

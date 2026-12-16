@@ -152,6 +152,7 @@ const FR: Record<string, string> = {
   "Kept copy from {date}": "Copie gardée du {date}",
   "Dismiss": "Ignorer",
   "Share": "Partager", "Anyone with the link can read": "Toute personne ayant le lien peut lire", "Anyone with the link can edit": "Toute personne ayant le lien peut modifier",
+  "Share to the web": "Partager sur le web", "View only, no account needed": "Lecture seule, sans compte", "Edit the page together, live": "Modifier la page à plusieurs, en direct", "desktop app": "appli de bureau",
   "New link": "Nouveau lien", "Link not stored here: create a new one to copy it.": "Lien non conservé ici : créez-en un nouveau pour le copier.",
   "Shared via {name}": "Partagée via {name}", "Shared pages": "Pages partagées", "No shared pages.": "Aucune page partagée.",
   "Title": "Titre", "Access": "Accès", "Last visit": "Dernière visite", "Never": "Jamais", "Revoke": "Révoquer",

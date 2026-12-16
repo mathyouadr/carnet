@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Menu as MenuIcon, ArrowLeft, Check, ChevronsRight, FileText, Star, MoreHorizontal, Pencil, BookOpen, Copy, CornerUpRight, Trash2, History,
-  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type, SpellCheck, ListChecks, Wand2, Share2,
+  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type, SpellCheck, ListChecks, Wand2,
 } from "lucide-react";
 import { SharePopover } from "./SharePopover";
 import { SharesPage } from "./SharesPage";
@@ -116,10 +116,6 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
       <span className="grow" />
       {page && (
         <>
-          {BOOT.share && !IS_GUEST && !page.readonly && !page.is_template && (
-            <button type="button" className="cn-btn cn-share-btn" onClick={(e) => setShareAt(e.currentTarget)}><Share2 size={15} /> <span>{t("Share")}</span></button>
-          )}
-          {shareAt && page && <SharePopover page={page} anchor={shareAt} onClose={() => setShareAt(null)} />}
           <span className={`cn-save ${save}`}>{save === "saving" ? t("Saving…") : save === "error" ? t("Offline: changes kept, retrying…") : save === "saved" ? t("Saved") : !app.mobile ? `${t("Edited")} ${relTime(s?.updated_at || page.updated_at)}` : ""}</span>
           {page.readonly ? (
             <span className="cn-ro-badge" title={page.source?.path || ""}><FileText size={14} /> <span>{t("Markdown file · read only")}</span></span>
@@ -135,6 +131,10 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
           </div>
           )
           )}
+          {BOOT.share && !IS_GUEST && !page.readonly && !page.is_template && (
+            <button type="button" className={`cn-share-btn ${shareAt ? "open" : ""}`} onClick={(e) => setShareAt(e.currentTarget)}>{t("Share")}</button>
+          )}
+          {shareAt && page && <SharePopover page={page} anchor={shareAt} onClose={() => setShareAt(null)} />}
           {!page.readonly && !app.mobile && CAPS.favorites && <button type="button" className={`cn-icon-btn ${s?.favorite ? "fav" : ""}`} title={s?.favorite ? t("Remove from favorites") : t("Add to favorites")}
             onClick={async () => { try { await api.post(`/api/pages/${page.id}`, { favorite: !s?.favorite }); await app.refresh(); } catch (e) { fail(e); } }}>
             <Star size={17} fill={s?.favorite ? "currentColor" : "none"} />
