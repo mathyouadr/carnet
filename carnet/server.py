@@ -520,13 +520,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _save_page(self, pid, path, query, body):
         """A content save. With the current epoch it is a collab save: no conflict check, a history floor if due.
-        With no header, or a stale one, it is an outside write: the live document is reset after it is applied.
-        A header that was current when the save arrived but went stale while it waited gets 409 stale."""
+        With no header it is an outside write: the live document is reset after it is applied.
+        With a header that is not the current epoch (stale, or from the future) it is refused with 409 stale and
+        nothing is applied: a saver that lost the epoch must not overwrite newer content."""
         store, hub = self.app.store, self.app.hub
         hdr = self.headers.get("X-Carnet-Collab")
         if hdr is not None and "content" in body:
             body["content"] = clean_blocks(body["content"])       # guest text can arrive through the saver
-        arrival = store.collab_epoch(pid) if hdr is not None else None
         with self.app.page_lock(pid):
             current = store.collab_epoch(pid)
             if hdr is not None and hdr.strip() == str(current):
@@ -539,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
                     with store.tx():
                         store._snapshot(store._row(pid), force=wipe)      # the state before this save
                 reset = False
-            elif hdr is not None and hdr.strip() == str(arrival):
+            elif hdr is not None:
                 return 409, {"error": "stale", "epoch": current}
             else:
                 reset = True
@@ -651,6 +651,13 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return share is None or store.in_tree(share["page_id"], pid)
 
+    def _share_state(self, pid, share):
+        """None while the share is live and ``pid`` is in its tree; else the close reason: "revoked" or "scope"."""
+        row = self.app.store.q1("SELECT revoked_at FROM shares WHERE id=?", (share["id"],))
+        if row is None or row["revoked_at"] is not None:
+            return "revoked"
+        return None if self._collab_page_ok(pid, share) else "scope"
+
     def _collab_sub(self, pid, share):
         """The open subscriber named by X-Collab-Client, if it belongs to this page and this share. Ids are
         broadcast to every participant, so the id alone is never enough."""
@@ -682,6 +689,11 @@ class Handler(BaseHTTPRequestHandler):
         name = " ".join(str(query.get("name") or "").split())[:64]
         can_write = share is None or share["kind"] == "edit"
         sub = hub.join(pid, share["id"] if share else None, can_write, name)
+        if share is not None:
+            # the token was checked before the join: a revoke or a move in between found no subscriber to close
+            state = self._share_state(pid, share)
+            if state is not None:
+                hub.close_where(lambda s: s is sub, state)
         try:
             if sub.needs_snapshot:
                 with store.tx():
@@ -707,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
         kind, payload = sub.q.get()                           # the hello is always queued first
         emit(kind, payload)
         last = since
-        for seq, data in self.app.store.collab_since(pid, since):
+        for seq, data in ([] if sub.closed.is_set() else self.app.store.collab_since(pid, since)):
             emit("update", {"seq": seq, "data": base64.b64encode(data).decode(), "from": None})
             last = max(last, seq)
         while True:

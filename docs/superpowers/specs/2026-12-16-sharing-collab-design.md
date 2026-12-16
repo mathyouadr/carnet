@@ -171,8 +171,12 @@ DENY`, no cookies at all. Error pages say nothing about the server.
   peer address is the key. Limits and token lockout are keyed on that address.
 - **Collab saves vs other writes.** The saver's JSON saves carry `X-Carnet-Collab: <epoch>`.
   A save with the current epoch is collab-derived: it doesn't reset the live document and skips the
-  `rev` conflict check (the CRDT already merged everything). Any content write without it, or with
-  a stale epoch, is an outside write: bump `epoch`, clear the log, send `reset`.
+  `rev` conflict check (the CRDT already merged everything). A content write without the header is an
+  outside write: bump `epoch`, clear the log, send `reset`. A header that is not the current epoch
+  (stale or from the future) is refused with `409 {"error":"stale","epoch":current}` and nothing is
+  applied, so a saver that lost the epoch cannot overwrite newer content; the client keeps its copy and reloads.
+  A guest's live stream is also re-checked right after it joins the hub (revoked, or page out of the
+  tree): if the share is no longer valid, the stream is closed with reason `revoked` or `scope`.
 - **Guest content is sanitised server-side.** Every content save that comes from the share entry
   or from a collab session goes through a Python sanitiser before storage: block types limited to
   the editor schema, props limited to each type's known props, URLs through the same rules as

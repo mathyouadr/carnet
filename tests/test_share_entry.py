@@ -755,3 +755,45 @@ class FixRound4Tests(ShareCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamRevokeRaceTests(ShareCase):
+    """A revoke between the token check and hub.join must still end the guest stream."""
+
+    def _race(self, page, tok, do_race):
+        from unittest import mock
+        orig_join = self.app.hub.join
+
+        def racing_join(*a, **k):
+            do_race()                                   # the revoke lands in the window: no subscriber to close yet
+            return orig_join(*a, **k)
+
+        out = {}
+
+        def get():
+            out["r"] = self.sreq("GET", f"/s/{tok}/api/collab/{page}?since=0")
+
+        with mock.patch.object(self.app.hub, "join", side_effect=racing_join):
+            t = threading.Thread(target=get, daemon=True)
+            t.start()
+            t.join(10)
+        # a stream that is not closed keeps pinging, so it would never end: fail fast instead of hanging
+        self.assertFalse(t.is_alive(), "the guest stream did not end after the revoke")
+        st, _, body = out["r"]
+        return st, body.decode()
+
+    def test_revoke_between_token_check_and_join_closes_the_stream(self):
+        st, body = self._race(self.root, self.read_tok,
+                              lambda: self.store.revoke_share(self.read_share["id"]))
+        self.assertEqual(st, 200)
+        self.assertIn("event: closed", body)
+        self.assertIn('"reason":"revoked"', body)
+        self.assertNotIn("event: update", body)
+
+    def test_page_moved_out_of_the_share_between_check_and_join_closes_the_stream(self):
+        def move_out():
+            self.store.x("UPDATE pages SET parent_id=NULL WHERE id=?", (self.child,))
+
+        st, body = self._race(self.child, self.edit_tok, move_out)
+        self.assertIn("event: closed", body)
+        self.assertIn('"reason":"scope"', body)

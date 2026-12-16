@@ -304,31 +304,35 @@ class CollabHTTPTests(ServerCase):
         self.assertEqual(st, 200)
         self.assertEqual([k for k, _ in drain(a) if k == "reset"], [])
 
-    def test_collab_save_with_stale_epoch_is_an_outside_write(self):
+    def test_collab_save_with_stale_epoch_is_409_and_not_applied(self):
+        """An outside write moves the epoch; a saver still holding the old epoch must not overwrite it."""
         a = self.hub.join(self.pid, None, True, "a")
         drain(a)
-        before = self.epoch()
-        st, _, _ = self.raw("POST", f"/api/pages/{self.pid}", headers={"X-Carnet-Collab": str(before + 7)},
-                            body={"content": [{"type": "paragraph", "content": []}]})
+        old_epoch = self.epoch()
+        st, _, _ = self.raw("POST", f"/api/pages/{self.pid}", body={"content": [{"type": "paragraph", "content": [
+            {"type": "text", "text": "outside"}]}]})
         self.assertEqual(st, 200)
-        self.assertEqual(self.epoch(), before + 1)
+        self.assertEqual(self.epoch(), old_epoch + 1)
+        newer = self.store.page(self.pid)["content"]
+        st, _, body = self.raw("POST", f"/api/pages/{self.pid}", headers={"X-Carnet-Collab": str(old_epoch)},
+                               body={"content": [{"type": "paragraph", "content": []}]})
+        self.assertEqual(st, 409)
+        self.assertEqual(json.loads(body), {"error": "stale", "epoch": old_epoch + 1})
+        self.assertEqual(self.store.page(self.pid)["content"], newer)
+
+    def test_collab_save_with_future_epoch_is_409_and_not_applied(self):
+        newer = self.store.page(self.pid)["content"]
+        st, _, body = self.raw("POST", f"/api/pages/{self.pid}", headers={"X-Carnet-Collab": str(self.epoch() + 7)},
+                               body={"content": [{"type": "paragraph", "content": []}]})
+        self.assertEqual(st, 409)
+        self.assertEqual(json.loads(body), {"error": "stale", "epoch": self.epoch()})
+        self.assertEqual(self.store.page(self.pid)["content"], newer)
 
     def test_save_that_goes_stale_while_waiting_for_the_page_lock_gets_409(self):
-        """The epoch is read on arrival, then again under the page lock. An outside write that bumps the epoch in
-        its own critical section (the test holds the lock for it) must make the waiting save answer 409 and apply
-        nothing. Interleaved deterministically: the save signals once it has read the epoch on arrival."""
+        """The outside write's epoch bump happens inside its critical section; the waiting save must get 409
+        and apply nothing (the epoch is checked under the lock)."""
         epoch0 = self.epoch()
         old = self.store.page(self.pid)["content"]
-        arrived = threading.Event()
-        armed = [True]
-        real_epoch = self.store.collab_epoch
-
-        def watch(pid):
-            if armed[0]:
-                armed[0] = False
-                arrived.set()
-            return real_epoch(pid)
-
         result = {}
         new = [{"type": "paragraph", "content": []}, {"type": "paragraph", "content": []}]
 
@@ -336,13 +340,11 @@ class CollabHTTPTests(ServerCase):
             result["r"] = self.raw("POST", f"/api/pages/{self.pid}", headers={"X-Carnet-Collab": str(epoch0)},
                                    body={"content": new})
 
-        with mock.patch.object(self.store, "collab_epoch", side_effect=watch):
-            with self.app.page_lock(self.pid):
-                t = threading.Thread(target=save, daemon=True)
-                t.start()
-                self.assertTrue(arrived.wait(5))
-                self.hub.reset(self.pid, "changed")       # the outside write's bump, inside its critical section
-            t.join(10)
+        with self.app.page_lock(self.pid):
+            t = threading.Thread(target=save, daemon=True)
+            t.start()
+            self.hub.reset(self.pid, "changed")           # the outside write's bump, inside its critical section
+        t.join(10)
         self.assertFalse(t.is_alive())
         st, _, body = result["r"]
         self.assertEqual(st, 409)
