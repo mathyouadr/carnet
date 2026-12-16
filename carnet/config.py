@@ -57,6 +57,12 @@ class Config:
     grammar_url: str = ""               # LanguageTool server ("http://127.0.0.1:8081"); empty = no grammar check
     grammar_lang: str = "auto"          # language sent to LanguageTool ("fr", "en-US", "auto"...)
     offline: bool = False               # service worker: read every page offline (HTTPS or localhost only)
+    share_host: str = "127.0.0.1"       # bind address of the share listener
+    share_port: int | None = None       # share listener port; None = share links off
+    share_origin: str = ""              # public origin of the share listener ("https://share.example.org")
+    share_trusted_proxy: str = ""       # one proxy IP whose X-Forwarded-For is trusted by the share listener
+    share_max_upload_mb: int = 20       # size of one guest upload on a share
+    share_quota_mb: int = 500           # total guest uploads per share
 
     @property
     def ai_model_list(self) -> list[tuple[str, str]]:
@@ -119,4 +125,10 @@ class Config:
             ai_layout_model=e("CARNET_AI_LAYOUT_MODEL", "").strip(),
             grammar_url=e("CARNET_GRAMMAR_URL", "").strip().rstrip("/"), grammar_lang=e("CARNET_GRAMMAR_LANG", "").strip() or "auto",
             offline=_bool(e("CARNET_OFFLINE")),
+            share_host=e("CARNET_SHARE_HOST", "") or "127.0.0.1",
+            share_port=int(e("CARNET_SHARE_PORT", "").strip()) if e("CARNET_SHARE_PORT", "").strip() else None,
+            share_origin=e("CARNET_SHARE_ORIGIN", "").strip().rstrip("/"),
+            share_trusted_proxy=e("CARNET_SHARE_TRUSTED_PROXY", "").strip(),
+            share_max_upload_mb=int(e("CARNET_SHARE_MAX_UPLOAD_MB", "20") or 20),
+            share_quota_mb=int(e("CARNET_SHARE_QUOTA_MB", "500") or 500),
         )

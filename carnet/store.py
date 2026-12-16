@@ -12,6 +12,8 @@ it is purged for good after ``TRASH_DAYS``.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
 import json
 import math
 import re
@@ -78,6 +80,28 @@ CREATE TABLE IF NOT EXISTS files (
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS shares (
+    id TEXT PRIMARY KEY,
+    page_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT
+);
+CREATE INDEX IF NOT EXISTS shares_page ON shares(page_id);
+CREATE TABLE IF NOT EXISTS collab (
+    page_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (page_id, seq)
+);
+CREATE TABLE IF NOT EXISTS collab_meta (
+    page_id TEXT PRIMARY KEY,
+    epoch INTEGER NOT NULL DEFAULT 1,
+    last_snapshot_at TEXT
+);
 """
 
 
@@ -113,6 +137,11 @@ def _loads(s, default):
 
 def _parse_ts(s):
     return dt.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+
+
+def _hash_token(token: str) -> str:
+    """Share tokens are stored as sha256 hex only."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 SUMMARY = ("id", "parent_id", "kind", "title", "icon", "position", "favorite", "is_template", "inline",
@@ -510,6 +539,115 @@ class Store:
                     todo.append(c["id"])
         return out
 
+    # ------------------------------------------------------------------ share links
+    def _chain(self, pid) -> list[str]:
+        """``pid`` then its ancestors, nearest first (trashed pages included, max 64 levels)."""
+        out = []
+        cur = pid
+        while cur and cur not in out and len(out) < 64:
+            r = self.q1("SELECT parent_id FROM pages WHERE id=?", (cur,))
+            if r is None:
+                break
+            out.append(cur)
+            cur = r["parent_id"]
+        return out
+
+    def in_tree(self, root: str, pid: str) -> bool:
+        return root in self._chain(pid)
+
+    def tree_ids(self, root: str) -> set[str]:
+        return {root, *self.descendants(root)}
+
+    @staticmethod
+    def _share_out(r) -> dict:
+        return {k: r[k] for k in r.keys() if k != "token_hash"}
+
+    @staticmethod
+    def _share_summary(r) -> dict:
+        return {k: r[k] for k in ("id", "page_id", "kind", "created_at", "last_seen_at")}
+
+    def create_share(self, page_id: str, kind: str) -> tuple[dict, str]:
+        if kind not in ("read", "edit"):
+            raise Invalid("kind must be read or edit")
+        page = self._row(page_id)                         # NotFound: unknown page (Markdown-folder pages aren't here)
+        if page["is_template"]:
+            raise Invalid("a template can't be shared")
+        token = secrets.token_urlsafe(16)
+        sid, ts = new_id(), now()
+        self.x("INSERT INTO shares(id, page_id, kind, token_hash, created_at, last_seen_at) VALUES (?,?,?,?,?,NULL)",
+               (sid, page_id, kind, _hash_token(token), ts))
+        return self._share_out(self.q1("SELECT * FROM shares WHERE id=?", (sid,))), token
+
+    def shares(self, page_id: str | None = None) -> list[dict]:
+        sql = ("SELECT id, page_id, kind, created_at, last_seen_at FROM shares WHERE revoked_at IS NULL"
+               + (" AND page_id=?" if page_id is not None else "") + " ORDER BY created_at DESC, rowid DESC")
+        return [self._share_summary(r) for r in self.q(sql, (page_id,) if page_id is not None else ())]
+
+    def revoke_share(self, share_id: str) -> dict | None:
+        self.x("UPDATE shares SET revoked_at=COALESCE(revoked_at, ?) WHERE id=?", (now(), share_id))
+        r = self.q1("SELECT * FROM shares WHERE id=?", (share_id,))
+        return self._share_out(r) if r else None
+
+    def share_by_token(self, token: str) -> dict | None:
+        if not token:
+            return None
+        h = _hash_token(token)
+        r = self.q1("SELECT * FROM shares WHERE token_hash=? AND revoked_at IS NULL", (h,))
+        if r is None or not hmac.compare_digest(r["token_hash"], h):
+            return None
+        return self._share_out(r)
+
+    def touch_share(self, share_id: str) -> None:
+        """Record a visit; writes at most once a minute per share."""
+        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        self.x("UPDATE shares SET last_seen_at=? WHERE id=? AND (last_seen_at IS NULL OR last_seen_at < ?)",
+               (now(), share_id, cutoff))
+
+    def shared_roots_of(self, pid: str) -> list[dict]:
+        """Active shares whose page is ``pid`` or one of its ancestors."""
+        chain = self._chain(pid)
+        if not chain:
+            return []
+        marks = ",".join("?" * len(chain))
+        rows = self.q(f"SELECT id, page_id, kind, created_at, last_seen_at FROM shares "
+                      f"WHERE revoked_at IS NULL AND page_id IN ({marks}) ORDER BY created_at DESC, rowid DESC",
+                      chain)
+        return [self._share_summary(r) for r in rows]
+
+    # ------------------------------------------------------------------ collaborative edit log
+    def collab_append(self, pid: str, data: bytes) -> int:
+        with self.tx():
+            seq = self.q1("SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM collab WHERE page_id=?", (pid,))["n"]
+            self.x("INSERT INTO collab(page_id, seq, data, created_at) VALUES (?,?,?,?)", (pid, seq, bytes(data), now()))
+        return seq
+
+    def collab_since(self, pid: str, seq: int) -> list[tuple[int, bytes]]:
+        return [(r["seq"], bytes(r["data"])) for r in
+                self.q("SELECT seq, data FROM collab WHERE page_id=? AND seq>? ORDER BY seq", (pid, seq))]
+
+    def collab_compact(self, pid: str, upto: int, state: bytes) -> None:
+        """Replace every entry up to ``upto`` by one entry holding ``state`` (at seq ``upto``)."""
+        with self.tx():
+            self.x("DELETE FROM collab WHERE page_id=? AND seq<=?", (pid, upto))
+            self.x("INSERT INTO collab(page_id, seq, data, created_at) VALUES (?,?,?,?)",
+                   (pid, upto, bytes(state), now()))
+
+    def _ensure_collab_meta(self, pid: str):
+        self.x("INSERT OR IGNORE INTO collab_meta(page_id, epoch) VALUES (?, 1)", (pid,))
+
+    def collab_epoch(self, pid: str) -> int:
+        with self.tx():
+            self._ensure_collab_meta(pid)
+            return self.q1("SELECT epoch FROM collab_meta WHERE page_id=?", (pid,))["epoch"]
+
+    def collab_reset(self, pid: str) -> int:
+        """Drop the log and bump the epoch: clients on the old epoch must reload the page."""
+        with self.tx():
+            self._ensure_collab_meta(pid)
+            self.x("DELETE FROM collab WHERE page_id=?", (pid,))
+            self.x("UPDATE collab_meta SET epoch=epoch+1 WHERE page_id=?", (pid,))
+            return self.q1("SELECT epoch FROM collab_meta WHERE page_id=?", (pid,))["epoch"]
+
     def delete_forever(self, pid):
         self._row(pid)
         return {"ok": True, "deleted": self._purge([pid])}
@@ -530,6 +668,9 @@ class Store:
                 self.x("DELETE FROM pages WHERE id=?", (i,))
                 self.x("DELETE FROM versions WHERE page_id=?", (i,))
                 self.x("DELETE FROM links WHERE src=? OR dst=?", (i, i))
+                self.x("DELETE FROM shares WHERE page_id=?", (i,))
+                self.x("DELETE FROM collab WHERE page_id=?", (i,))
+                self.x("DELETE FROM collab_meta WHERE page_id=?", (i,))
                 if self.fts:
                     self.x("DELETE FROM search WHERE id=?", (i,))
             for i in ids:
