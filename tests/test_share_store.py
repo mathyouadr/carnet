@@ -1,6 +1,10 @@
+import hashlib
+import os
 import sqlite3
+import tempfile
 import unittest
 
+from carnet import store as store_mod
 from carnet.store import Invalid, NotFound, Store
 
 
@@ -22,6 +26,7 @@ class ShareStoreTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         for col in rows[0].keys():
             self.assertNotIn(token, str(rows[0][col]))
+        self.assertEqual(rows[0]["token_hash"], hashlib.sha256(token.encode()).hexdigest())
         self.assertEqual(self.s.share_by_token(token)["page_id"], pid)
 
     def test_revoked_token_is_unknown(self):
@@ -97,15 +102,30 @@ class ShareStoreTest(unittest.TestCase):
             self.s.create_share(t, "read")
 
     def test_schema_upgrade_is_additive(self):
-        # an existing database without the new tables upgrades silently
-        import tempfile, os
-        d = tempfile.mkdtemp()
-        path = os.path.join(d, "old.db")
-        s1 = Store(path)
-        s1.close()
-        s2 = Store(path)
-        s2.collab_append("x", b"1")
-        s2.close()
+        # A database written before this change (the SCHEMA prefix that ends at `settings`) must open
+        # with the new Store, keep its rows, and gain the new tables without any migration step.
+        old_schema = store_mod.SCHEMA.split("CREATE TABLE IF NOT EXISTS shares")[0]
+        self.assertNotIn("shares", old_schema)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "old.db")
+            old = sqlite3.connect(path)
+            old.executescript(old_schema)
+            old.execute("INSERT INTO pages(id, title, created_at, updated_at) VALUES "
+                        "('oldpage00001', 'Old', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')")
+            old.commit()
+            old.close()
+
+            s = Store(path)
+            try:
+                self.assertEqual(s.q1("SELECT title FROM pages WHERE id='oldpage00001'")["title"], "Old")
+                names = {r["name"] for r in s.q("SELECT name FROM sqlite_master WHERE type='table'")}
+                self.assertTrue({"shares", "collab", "collab_meta"} <= names)
+                share, token = s.create_share("oldpage00001", "read")
+                self.assertEqual(s.share_by_token(token)["page_id"], "oldpage00001")
+                self.assertEqual(s.collab_append("oldpage00001", b"u"), 1)
+                self.assertEqual(s.collab_epoch("oldpage00001"), 1)
+            finally:
+                s.close()
 
 
 class ShareConfigTest(unittest.TestCase):
