@@ -43,6 +43,7 @@ SESSION_DAYS = 90
 SSE_PING = 20                       # seconds without an event before a live stream sends a heartbeat comment
 MAX_COLLAB_UPDATE = 2 * 1024 * 1024
 MAX_AWARENESS = 16 * 1024
+MAX_INIT_BODY = 1024   # /init takes no body: a client's stray body is read and dropped up to this size
 COLLAB_RX = re.compile(r"/api/collab/([a-z0-9]{4,32})((?:/(?:update|awareness|init|compact))?)")
 PAGE_RX = re.compile(r"/api/pages/([a-z0-9]{4,32})")
 MOVE_RX = re.compile(r"/api/pages/[a-z0-9]{4,32}/(?:move|restore)")
@@ -571,9 +572,16 @@ class Handler(BaseHTTPRequestHandler):
         """The collab routes. ``share`` is None on the main entry (the owner) or the share row of the guest's link.
         The page must be live and in scope; the POSTs then need the subscriber named in X-Collab-Client, which must
         belong to this page and this share, and be open."""
+        query = {k: v[-1] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
+        if path_rest == "/init" and self.command == "POST":
+            # /init takes no body; a client may send one anyway. It is read and dropped here, before any early return,
+            # or its leftovers corrupt the next request on this keep-alive connection.
+            try:
+                self.read_raw(MAX_INIT_BODY)
+            except ValueError as e:
+                return self.body_error(e)
         if not self._collab_page_ok(pid, share):
             return self.json(404, {"error": "not found"})
-        query = {k: v[-1] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
         if path_rest == "":
             if self.command != "GET":
                 return self.json(405, {"error": "method not allowed"})

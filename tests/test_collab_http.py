@@ -214,6 +214,33 @@ class CollabHTTPTests(ServerCase):
         st, _, body = self.raw("POST", f"/api/collab/{self.pid}/init", headers={"X-Collab-Client": b.id})
         self.assertEqual(json.loads(body), {"granted": False})
 
+    def test_init_body_is_read_so_the_keep_alive_connection_stays_usable(self):
+        # /init takes no body, but a client may send one ({} as JSON): it must be consumed, or the next request on
+        # the same connection is parsed from its leftovers
+        a = self.hub.join(self.pid, None, True, "a")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("POST", f"/api/collab/{self.pid}/init", body=b"{}",
+                         headers={"X-Collab-Client": a.id, "Content-Type": "application/json"})
+            r = conn.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())), (200, {"granted": True}))
+            conn.request("POST", f"/api/collab/{self.pid}/awareness", body=b"\x00",
+                         headers={"X-Collab-Client": a.id, "Content-Type": "application/octet-stream"})
+            r = conn.getresponse()
+            self.assertEqual(r.status, 204)
+            r.read()
+            conn.request("POST", f"/api/collab/{self.pid}/init", body=b"x" * (5 * 1024),
+                         headers={"X-Collab-Client": a.id, "Content-Type": "application/json"})
+            r = conn.getresponse()
+            self.assertEqual(r.status, 413)
+            r.read()
+            conn.request("POST", f"/api/collab/{self.pid}/awareness", body=b"\x00",
+                         headers={"X-Collab-Client": a.id, "Content-Type": "application/octet-stream"})
+            r = conn.getresponse()
+            self.assertEqual(r.status, 204)
+        finally:
+            conn.close()
+
     def test_compact_replaces_the_log_prefix(self):
         sub = self.hub.join(self.pid, None, True, "a")
         self.post(f"/api/collab/{self.pid}/update", b"one", sub.id, self.epoch())
