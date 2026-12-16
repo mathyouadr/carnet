@@ -298,12 +298,15 @@ fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         })
         .build()?;
 
-    let shell = window.url().ok().map(|mut u| {
-        u.set_path("/");
-        u.set_fragment(None);
-        u.set_query(None);
-        u
-    });
+    // Origin of the bundled start screen. Don't ask `window.url()`: right after
+    // the build WebView2 still reports `about:blank`, which made the shell's own
+    // navigation count as foreign (grey window + the browser opening tauri.localhost).
+    let shell = Url::parse(if cfg!(windows) {
+        "http://tauri.localhost/"
+    } else {
+        "tauri://localhost/"
+    })
+    .ok();
     *app.state::<AppState>().shell.lock().unwrap() = shell;
 
     // Never leave the user without a window if the page is slow to load.

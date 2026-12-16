@@ -145,7 +145,9 @@ pub fn classify(target: &Url, server: Option<&Url>, shell: &Url) -> Nav {
         "http" | "https" => {}
         _ => return Nav::Block,
     }
-    if same_origin(target, shell) || server.is_some_and(|s| same_origin(target, s)) {
+    if same_origin(target, shell)
+        || target.host_str() == Some("tauri.localhost")
+        || server.is_some_and(|s| same_origin(target, s)) {
         Nav::Stay
     } else {
         Nav::External
@@ -164,6 +166,15 @@ mod tests {
 
     fn n(s: &str) -> String {
         display(&normalize(s).unwrap())
+    }
+
+    #[test]
+    fn the_start_screen_always_stays_in_the_window() {
+        let shell = Url::parse("about:blank").unwrap();
+        let t = Url::parse("http://tauri.localhost/index.html").unwrap();
+        assert_eq!(classify(&t, None, &shell), Nav::Stay);
+        let t = Url::parse("https://tauri.localhost/").unwrap();
+        assert_eq!(classify(&t, None, &shell), Nav::Stay);
     }
 
     #[test]
