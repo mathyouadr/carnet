@@ -158,6 +158,20 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
     if (focusOnLoad && editable) setTimeout(() => editor.focus(), 50);
   }, [editor]);  // eslint-disable-line
 
+  // "Restore my copy" in a live session: the copy replaces the session's document; the saver then saves it
+  useEffect(() => {
+    if (!collab) return;
+    const f = (e: Event) => {
+      const d = (e as CustomEvent<{ pageId: string; blocks?: any[]; applied: boolean }>).detail;
+      if (d.pageId !== page.id || !editable || !readyRef.current || !Array.isArray(d.blocks)) return;
+      const blocks = sanitize(d.blocks, strict);
+      editor.replaceBlocks(editor.document, (blocks.length ? blocks : [{ type: "paragraph", content: [] }]) as any);
+      d.applied = true;
+    };
+    window.addEventListener("carnet:restore-copy", f);
+    return () => window.removeEventListener("carnet:restore-copy", f);
+  }, [editor, collab, page.id, strict, editable]);
+
   // AI assistant: only when configured, on editable pages that are not Markdown files
   const aiAvailable = !!BOOT.ai?.enabled && !page.readonly && !page.in_trash;
   const aiOn = aiAvailable && editable;

@@ -142,6 +142,7 @@ const FR: Record<string, string> = {
   "Your changes could not be saved: {msg}": "Vos modifications n'ont pas pu être enregistrées : {msg}",
   "This page changed elsewhere. Your last edits are kept as a copy.": "Cette page a été modifiée ailleurs. Vos dernières modifications sont gardées en copie.",
   "Restore my copy": "Restaurer ma copie",
+  "The copy could not be restored yet, try again": "La copie n'a pas encore pu être restaurée, réessayez",
   "Could not load the page": "Impossible de charger la page",
 };
 
