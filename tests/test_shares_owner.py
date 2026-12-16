@@ -1,11 +1,28 @@
 """Owner share management on the main entry: /api/shares and the scope rules that close guest streams."""
 import json
+import re
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from tests.test_ai import ServerCase
 
 
+def _boot_of(case, cls_path=None):
+    """The window.BOOT object of the main entry page."""
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "index.html").write_text('<html><script>window.BOOT={{BOOT}}</script></html>', encoding="utf-8")
+        with mock.patch("carnet.server.STATIC", Path(d)):
+            st, _, body = case.raw("GET", "/")
+    case.assertEqual(st, 200)
+    return json.loads(re.search(r"window\.BOOT=(\{.*\})</script>", body.decode()).group(1))
+
+
 class SharesOffTests(ServerCase):
+    def test_boot_says_sharing_is_off(self):
+        self.assertIs(_boot_of(self)["share"], False)
+
     def test_create_is_409_when_the_share_port_is_not_configured(self):
         pid = self.app.store.create({"title": "A"})["id"]
         st, _, body = self.raw("POST", "/api/shares", body={"page_id": pid, "kind": "read"})
@@ -20,6 +37,9 @@ class SharesOffTests(ServerCase):
 
 class SharesOnTests(ServerCase):
     config_extra = {"share_port": 8099, "share_origin": "https://share.example.org/"}
+
+    def test_boot_says_sharing_is_on(self):
+        self.assertIs(_boot_of(self)["share"], True)
 
     def setUp(self):
         super().setUp()

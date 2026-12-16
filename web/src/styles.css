@@ -1008,3 +1008,14 @@ html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color
 .cn-guest-name { padding: 20px; display: flex; flex-direction: column; gap: 12px; }
 .cn-guest-name h2 { font-size: 18px; margin: 0; }
 .cn-guest-name-btns { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* owner share UI: Share button, popover, Shares page, sidebar marker */
+.cn-share-btn { height: 30px; padding: 0 10px; font-size: 13px; }
+.cn-share-pop { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.cn-share-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cn-share-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.cn-share-copy { height: 28px; padding: 0 8px; font-size: 12px; }
+.cn-share-above { display: flex; align-items: center; gap: 6px; background: none; border: 0; padding: 4px 0; font-size: 13px; color: var(--cn-fg); cursor: pointer; text-align: left; }
+.cn-shares-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cn-shares-table th, .cn-shares-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--cn-line); }
+.cn-node-shared { flex-shrink: 0; margin-left: 4px; opacity: .6; }

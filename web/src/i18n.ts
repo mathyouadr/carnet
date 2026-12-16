@@ -151,6 +151,11 @@ const FR: Record<string, string> = {
   "Restored copy — {date}": "Copie restaurée — {date}",
   "Kept copy from {date}": "Copie gardée du {date}",
   "Dismiss": "Ignorer",
+  "Share": "Partager", "Anyone with the link can read": "Toute personne ayant le lien peut lire", "Anyone with the link can edit": "Toute personne ayant le lien peut modifier",
+  "New link": "Nouveau lien", "Link not stored here: create a new one to copy it.": "Lien non conservé ici : créez-en un nouveau pour le copier.",
+  "Shared via {name}": "Partagée via {name}", "Shared pages": "Pages partagées", "No shared pages.": "Aucune page partagée.",
+  "Title": "Titre", "Access": "Accès", "Last visit": "Dernière visite", "Never": "Jamais", "Revoke": "Révoquer",
+  "Link revoked": "Lien révoqué", "Shared": "Partagée",
   "Could not load the page": "Impossible de charger la page",
 };
 

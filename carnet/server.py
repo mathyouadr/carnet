@@ -1038,7 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = idx.read_text(encoding="utf-8")
         boot = {"base": c.base_path, "protected": self.app.protected, "loggedIn": logged_in, "version": __version__,
                 "title": c.title, "lang": c.lang, "theme": c.theme, "maxUploadMb": c.max_upload_mb,
-                "ai": self.app.ai_info(), "grammar": bool(c.grammar_url), "offline": c.offline}
+                "ai": self.app.ai_info(), "grammar": bool(c.grammar_url), "offline": c.offline,
+                "share": bool(c.share_port)}
         raw = (raw.replace("<!--BASE-->", f'<base href="{html.escape(c.base_path)}/">')
                   .replace("{{TITLE}}", html.escape(c.title))
                   .replace("{{BOOT}}", json.dumps(boot).replace("<", "\\u003c"))

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import {
   Menu as MenuIcon, ArrowLeft, Check, ChevronsRight, FileText, Star, MoreHorizontal, Pencil, BookOpen, Copy, CornerUpRight, Trash2, History,
-  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type, SpellCheck, ListChecks, Wand2,
+  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type, SpellCheck, ListChecks, Wand2, Share2,
 } from "lucide-react";
+import { SharePopover } from "./SharePopover";
+import { SharesPage } from "./SharesPage";
 import { api, BASE, BOOT, Page } from "../api";
 import { AppProvider, pagePath, useApp } from "./store";
 import { Sidebar } from "./Sidebar";
@@ -84,6 +86,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
   const [spellAuto, setSpellAutoState] = useState(getSpellAuto);
   const [hist, setHist] = useState(false);
   const [move, setMove] = useState(false);
+  const [shareAt, setShareAt] = useState<HTMLElement | null>(null);
   const s = page ? app.byId.get(page.id) : undefined;
   const crumbs = page?.path || [];
   const opt = page?.options || {};
@@ -114,6 +117,10 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
       <span className="grow" />
       {page && (
         <>
+          {BOOT.share && !IS_GUEST && !page.readonly && !page.is_template && (
+            <button type="button" className="cn-btn cn-share-btn" onClick={(e) => setShareAt(e.currentTarget)}><Share2 size={15} /> <span>{t("Share")}</span></button>
+          )}
+          {shareAt && page && <SharePopover page={page} anchor={shareAt} onClose={() => setShareAt(null)} />}
           <span className={`cn-save ${save}`}>{save === "saving" ? t("Saving…") : save === "error" ? t("Offline: changes kept, retrying…") : save === "saved" ? t("Saved") : !app.mobile ? `${t("Edited")} ${relTime(s?.updated_at || page.updated_at)}` : ""}</span>
           {page.readonly ? (
             <span className="cn-ro-badge" title={page.source?.path || ""}><FileText size={14} /> <span>{t("Markdown file · read only")}</span></span>
@@ -160,7 +167,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
           {BOOT.ai?.enabled && mode === "edit" && (
             <MenuItem icon={<Wand2 size={15} />} onClick={() => { setMenu(null); window.dispatchEvent(new CustomEvent("carnet:layout")); }}>{t("Auto layout")}</MenuItem>
           )}
-          {BOOT.grammar && !IS_GUEST && mode === "edit" && <>
+          {BOOT.grammar && mode === "edit" && <>
             <MenuItem icon={<SpellCheck size={15} />} right={<input type="checkbox" readOnly checked={spellAuto} />} onClick={() => { setSpellAuto(!spellAuto); setSpellAutoState(!spellAuto); }}>{t("Check spelling while typing")}</MenuItem>
             <MenuItem icon={<ListChecks size={15} />} onClick={() => { setMenu(null); window.dispatchEvent(new CustomEvent("carnet:spell-panel")); }}>{t("List of spelling mistakes")}</MenuItem>
           </>}
@@ -240,6 +247,7 @@ function Main() {
   const [trash, setTrash] = useState<HTMLElement | null>(null);
   const [tpl, setTpl] = useState<HTMLElement | null>(null);
   const [settings, setSettings] = useState(false);
+  const [sharesOpen, setSharesOpen] = useState(false);
   const [page, setPage] = useState<Page | null>(null);
   const [reload, setReload] = useState(0);
   const pid = app.pageId;
@@ -324,7 +332,8 @@ function Main() {
       {app.searchOpen && <SearchPalette onClose={() => app.setSearchOpen(false)} />}
       {trash && <Popover anchor={trash} onClose={() => setTrash(null)} width={380} placement="right-start"><TrashPanel onClose={() => setTrash(null)} /></Popover>}
       {tpl && <Popover anchor={tpl} onClose={() => setTpl(null)} width={340} placement="right-start"><TemplatesPanel onClose={() => setTpl(null)} /></Popover>}
-      {settings && <SettingsModal onClose={() => setSettings(false)} />}
+      {settings && <SettingsModal onClose={() => setSettings(false)} onShares={() => { setSettings(false); setSharesOpen(true); }} />}
+      {sharesOpen && <SharesPage onClose={() => setSharesOpen(false)} />}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Table2, Search as SearchIcon, RotateCcw, Trash2, Upload, Download, Sun, Moon, Monitor, Clock, LogOut, Plus, LayoutTemplate, CornerDownLeft } from "lucide-react";
+import { FileText, Table2, Search as SearchIcon, RotateCcw, Trash2, Upload, Download, Sun, Moon, Monitor, Clock, LogOut, Plus, LayoutTemplate, CornerDownLeft, Link2 } from "lucide-react";
 import { api, BASE, BOOT, forgetOffline, Summary } from "../api";
 import { useApp } from "./store";
 import { fmtStamp, LANG, relTime, t } from "../i18n";
@@ -222,7 +222,7 @@ export function blocksPreview(blocks: any[]): string {
 }
 
 // ------------------------------------------------------------------ settings
-export function SettingsModal({ onClose }: { onClose: () => void }) {
+export function SettingsModal({ onClose, onShares }: { onClose: () => void; onShares?: () => void }) {
   const app = useApp();
   const [theme, setTheme] = useState(themePref());
   const [busy, setBusy] = useState("");
@@ -233,6 +233,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     <Modal onClose={onClose}>
       <div className="cn-settings">
         <h2>{t("Settings")}</h2>
+        {BOOT.share && onShares && (
+          <section>
+            <h3>{t("Shared pages")}</h3>
+            <button type="button" className="cn-btn" onClick={onShares}><Link2 size={15} /> <span>{t("Shared pages")}</span></button>
+          </section>
+        )}
         {!forced && (
           <section>
             <h3>{t("Theme")}</h3>

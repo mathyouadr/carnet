@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight, Network, ChevronsLeft, Plus, Search, Trash2, Settings, MoreHorizontal, FileText,
-  Table2, LayoutTemplate, SquarePen,
+  Table2, LayoutTemplate, SquarePen, Link2,
 } from "lucide-react";
 import { api, BOOT, Summary } from "../api";
+import { markedIds, ShareRow } from "./shares";
 import { pagePath, useApp } from "./store";
 import { t } from "../i18n";
 import { PageMenu, MenuAnchor, useContextTrigger } from "./PageMenu";
@@ -33,6 +34,17 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
   const roots = BOOT.guest ? [app.byId.get(BOOT.guest.root)].filter((p): p is Summary => !!p) : app.children(null).filter((p) => !p.is_template && !p.readonly);
   const mdRoots = BOOT.guest ? [] : app.children(null).filter((p) => p.readonly);
   const caps = guestCaps(BOOT);
+  // shared markers: a shared page and the pages under it (owner only; the share list is the owner's)
+  const [shares, setShares] = useState<ShareRow[]>([]);
+  useEffect(() => {
+    if (!BOOT.share || BOOT.guest) return;
+    const load = () => api.get<{ results: ShareRow[] }>("/api/shares").then((r) => setShares(r.results)).catch(() => {});
+    load();
+    addEventListener("carnet:shares-changed", load);
+    return () => removeEventListener("carnet:shares-changed", load);
+  }, []);
+  const parentOf = (id: string) => app.byId.get(id)?.parent_id ?? null;
+  const marks = useMemo(() => markedIds(shares, app.tree.map((p) => p.id), parentOf), [shares, app.tree]);  // eslint-disable-line
   const favs = useMemo(() => (BOOT.guest ? [] : app.tree.filter((p) => p.favorite).sort((a, b) => (a.favorite || 0) - (b.favorite || 0))), [app.tree]);
 
   // keep the current page visible: expand its ancestors
@@ -111,6 +123,7 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
           ) : <span className="cn-node-tog ph" />}
           <span className="cn-node-ic">{p.icon || (p.kind === "database" ? <Table2 size={15} /> : <FileText size={15} />)}</span>
           <a className="cn-node-tx" href={pagePath(p.id)} onClick={(e) => e.preventDefault()} draggable={false}>{p.title || t("Untitled")}</a>
+          {marks.has(p.id) && <Link2 className="cn-node-shared" size={12} aria-label={t("Shared")} />}
           <span className="cn-node-act">
             <button type="button" title={t("More")} onClick={(e) => { e.stopPropagation(); setMenu({ el: e.currentTarget, p }); }}><MoreHorizontal size={15} /></button>
             {!p.readonly && caps.edit && <button type="button" title={t("Add a sub-page")} onClick={(e) => { e.stopPropagation(); addChild(p); }}><Plus size={15} /></button>}
