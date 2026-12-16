@@ -1,7 +1,7 @@
 import unittest
 
 from carnet import markdown as md
-from carnet.sanitize import BLOCK_PROPS, clean_blocks, safe_url
+from carnet.sanitize import BLOCK_PROPS, clean_blocks, safe_href, safe_url
 from carnet.store import Invalid
 
 
@@ -10,15 +10,35 @@ def text(t, **styles):
 
 
 class SafeUrlTest(unittest.TestCase):
-    def test_allowed_schemes_and_files(self):
-        for ok in ("https://a.b/x?y=1", "http://a.b", "mailto:me@a.b", "/files/abc/x.pdf"):
+    def test_media_allowed(self):
+        for ok in ("https://a.b/x?y=1", "http://a.b", "/files/abc/x.pdf", "/files/AB_c-1/x.pdf", "pic.png",
+                   "images/pic.png"):
             self.assertEqual(safe_url(ok), ok)
 
-    def test_everything_else_is_refused(self):
-        for bad in ("javascript:alert(1)", "JavaScript:alert(1)", " java\tscript:alert(1)", "data:text/html,x",
-                    "vbscript:x", "//evil.example/x", "pic.png", "tel:+33", "obsidian://x", "/files/../etc",
-                    "https://a.b\n<script>", "", None, 3):
+    def test_media_refused(self):
+        for bad in ("javascript:alert(1)", "JaVaScRiPt:alert(1)", " java\tscript:alert(1)", "data:text/html,x",
+                    "data:image/png;base64,AAAA", "vbscript:x", "mailto:me@a.b", "tel:+33", "obsidian://x",
+                    "//evil.example/x", "/files/../etc", "/files/x", "https://a.b\n<script>", "", None, 3):
             self.assertEqual(safe_url(bad), "", bad)
+
+    def test_embed_only_web_or_files(self):
+        self.assertEqual(safe_url("https://www.youtube.com/watch?v=x", embed=True), "https://www.youtube.com/watch?v=x")
+        self.assertEqual(safe_url("/files/abc/x.pdf", embed=True), "/files/abc/x.pdf")
+        for bad in ("pic.png", "site.fr", "images/x", "JaVaScRiPt:alert(1)", "data:text/html,x", "mailto:a@b.c"):
+            self.assertEqual(safe_url(bad, embed=True), "", bad)
+
+    def test_href_schemes(self):
+        for ok in ("https://a.b", "HTTP://a.b", "mailto:me@a.b", "tel:+33612345678", "TEL:+33"):
+            self.assertEqual(safe_href(ok), ok)
+
+    def test_href_schemeless_kept_unchanged(self):
+        for ok in ("site.fr", "pic.png", "/files/abc/x.pdf", "docs/note.md"):
+            self.assertEqual(safe_href(ok), ok)
+
+    def test_href_other_schemes_refused(self):
+        for bad in ("javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,x", "vbscript:x",
+                    "obsidian:Note", "file:///etc/passwd", " java\tscript:x", "", None):
+            self.assertEqual(safe_href(bad), "", bad)
 
 
 class CleanBlocksTest(unittest.TestCase):
@@ -45,6 +65,28 @@ class CleanBlocksTest(unittest.TestCase):
         link = {"type": "link", "href": "https://a.b", "content": [text("lien")]}
         b = [{"type": "paragraph", "props": {}, "children": [], "content": [link]}]
         self.assertEqual(clean_blocks(b)[0]["content"], [link])
+
+    def test_tel_and_schemeless_links_kept_unchanged(self):
+        links = [{"type": "link", "href": h, "content": [text(h)]} for h in ("tel:+33612345678", "site.fr", "pic.png")]
+        b = [{"type": "paragraph", "props": {}, "children": [], "content": links}]
+        self.assertEqual(clean_blocks(b)[0]["content"], links)
+
+    def test_schemed_link_refused_text_kept(self):
+        b = [{"type": "paragraph", "props": {}, "children": [], "content": [
+            {"type": "link", "href": "JaVaScRiPt:alert(1)", "content": [text("x")]}]}]
+        self.assertEqual(clean_blocks(b)[0]["content"], [text("x")])
+
+    def test_relative_image_kept(self):
+        b = [{"type": "image", "props": {"url": "pic.png", "name": "pic.png", "caption": ""}, "children": []}]
+        self.assertEqual(clean_blocks(b)[0]["props"]["url"], "pic.png")
+
+    def test_relative_embed_emptied(self):
+        b = [{"type": "embed", "props": {"url": "pic.png"}, "children": []}]
+        self.assertEqual(clean_blocks(b)[0]["props"]["url"], "")
+
+    def test_data_image_refused(self):
+        b = [{"type": "image", "props": {"url": "data:image/svg+xml,<svg/>"}, "children": []}]
+        self.assertEqual(clean_blocks(b)[0]["props"]["url"], "")
 
     def test_image_data_url_is_emptied(self):
         b = [{"type": "image", "props": {"url": "data:text/html,<script>", "name": "n", "caption": ""}, "children": []}]
@@ -113,7 +155,7 @@ class CleanBlocksTest(unittest.TestCase):
     def test_markdown_import_round_trips_unchanged(self):
         sample = (
             "# Titre\n\n"
-            "Texte **gras** et *ital* `code` [lien](https://a.b) voir [[Page]] et $x^2$\n\n"
+            "Texte **gras** et *ital* `code` [lien](https://a.b) voir [[Page]] et $x^2$ ![alt](pic.png)\n\n"
             "- a\n  - a1\n- [x] fait\n1. un\n2. deux\n\n"
             "> [!tip] Astuce\n> corps\n\n"
             "> une citation\n\n"

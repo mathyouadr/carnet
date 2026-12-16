@@ -55,22 +55,52 @@ _CELL_PROPS = frozenset({"backgroundColor", "textColor", "textAlignment", "colsp
 _TABLE_KEYS = frozenset({"type", "columnWidths", "headerRows", "headerCols", "rows"})
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_HTTP = re.compile(r"^https?://", re.I)
-_MAILTO = re.compile(r"^mailto:", re.I)
+_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.I)      # what safe.ts calls a scheme
+_LINK_OK = re.compile(r"^(https?|mailto|tel):", re.I)   # safe.ts LINK_OK
+_HTTP = re.compile(r"^https?://", re.I)                  # safe.ts safeEmbed (web part)
+_EMBED_FILE = re.compile(r"^/files/[a-z0-9]+/")          # safe.ts safeEmbed (file part)
+_MEDIA_FILE = re.compile(r"^/files/[A-Za-z0-9_-]+/")
 
 
-def safe_url(u) -> str:
-    """The URL unchanged if it may be stored (http, https, mailto, or a /files/ path); "" otherwise."""
+def _trimmed(u):
+    """The value without surrounding whitespace, or None if it is not a usable string."""
     if not isinstance(u, str):
-        return ""
+        return None
     v = u.strip()
     if not v or _CONTROL.search(v):
+        return None
+    return v
+
+
+def safe_href(u) -> str:
+    """A link target, following safe.ts safeHref: a scheme must be http, https, mailto or tel.
+    Schemeless values (bare "site.fr", "pic.png", "/files/…") are kept unchanged: the web resolves them.
+    Returns the value as stored, or "" when refused."""
+    v = _trimmed(u)
+    if v is None:
         return ""
-    if _HTTP.match(v) or _MAILTO.match(v):
-        return v
-    if v.startswith("/files/") and "\\" not in v and ".." not in v.split("/"):
-        return v
-    return ""
+    if _SCHEME.match(v) and not _LINK_OK.match(v):
+        return ""
+    return u
+
+
+def safe_url(u, embed: bool = False) -> str:
+    """A media or file URL (image, video, audio, file), or an embed URL when `embed` (safeEmbed rules).
+    http(s) and /files/<id>/… are kept, schemeless relative paths too (Markdown imports), any other scheme
+    is refused. Returns the value as stored, or "" when refused."""
+    v = _trimmed(u)
+    if v is None:
+        return ""
+    if _HTTP.match(v):
+        return u
+    if v.startswith("/files/"):
+        rx = _EMBED_FILE if embed else _MEDIA_FILE
+        return u if rx.match(v) and ".." not in v.split("/") else ""
+    if embed:                                  # embeds load iframes: web or Carnet files only
+        return ""
+    if _SCHEME.match(v) or v.startswith("//") or "\\" in v:
+        return ""
+    return u
 
 
 def _props(p, allowed) -> dict:
@@ -102,7 +132,7 @@ def _inline(nodes) -> list:
             out.append({"type": "text", "text": txt if isinstance(txt, str) else "", "styles": _styles(n.get("styles"))})
         elif t == "link":
             inner = [x for x in _inline(n.get("content")) if x["type"] == "text"]
-            href = safe_url(n.get("href"))
+            href = safe_href(n.get("href"))
             if href:
                 out.append({"type": "link", "href": href, "content": inner or [{"type": "text", "text": href, "styles": {}}]})
             else:                       # a refused link keeps its text
@@ -147,7 +177,7 @@ def _block(b: dict) -> list:
         return _blocks(b.get("children"))
     props = _props(b.get("props"), BLOCK_PROPS[t])
     if t in _URL_BLOCKS and "url" in props:
-        props["url"] = safe_url(props["url"])
+        props["url"] = safe_url(props["url"], embed=(t == "embed"))
     out: dict = {"type": t, "props": props}
     if isinstance(b.get("id"), str):
         out["id"] = b["id"]
