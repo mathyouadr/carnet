@@ -648,6 +648,17 @@ class Store:
             self.x("UPDATE collab_meta SET epoch=epoch+1 WHERE page_id=?", (pid,))
             return self.q1("SELECT epoch FROM collab_meta WHERE page_id=?", (pid,))["epoch"]
 
+    def collab_last_snapshot(self, pid: str) -> str | None:
+        """When the live-session history floor last stored a version of ``pid`` (None: never)."""
+        with self.tx():
+            self._ensure_collab_meta(pid)
+            return self.q1("SELECT last_snapshot_at FROM collab_meta WHERE page_id=?", (pid,))["last_snapshot_at"]
+
+    def collab_mark_snapshot(self, pid: str) -> None:
+        with self.tx():
+            self._ensure_collab_meta(pid)
+            self.x("UPDATE collab_meta SET last_snapshot_at=? WHERE page_id=?", (now(), pid))
+
     def delete_forever(self, pid):
         self._row(pid)
         return {"ok": True, "deleted": self._purge([pid])}
