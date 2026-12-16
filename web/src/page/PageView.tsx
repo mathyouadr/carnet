@@ -19,6 +19,10 @@ export function setSaveState(s: "saving" | "saved" | "error") {
   window.dispatchEvent(new CustomEvent("carnet:save", { detail: s }));
 }
 
+/** A reset reload: tries (with a doubling wait from RELOAD_BACKOFF_MS) before the "could not load" screen. */
+const RELOAD_TRIES = 4;
+const RELOAD_BACKOFF_MS = 1000;
+
 export function usePage(id: string | null) {
   const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState<number | null>(null);
@@ -27,16 +31,18 @@ export function usePage(id: string | null) {
   current.current = id;
   // true while local edits are not on the server yet: a reload must not overwrite them
   const dirty = useRef(false);
-  const load = useCallback(async (remount = true) => {
-    if (!id) return;
+  const load = useCallback(async (remount = true, showError = true): Promise<boolean> => {
+    if (!id) return false;
     try {
       const p = await api.get<Page>(`/api/pages/${id}`);
-      if (current.current !== id || dirty.current) return;   // another page now, or edits in progress
+      if (current.current !== id || dirty.current) return false;   // another page now, or edits in progress
       setPage(p);
       setError(null);
       if (remount) setVersion((v) => v + 1);
+      return true;
     } catch (e: any) {
-      if (current.current === id) setError(e.status === 404 ? 404 : -1);
+      if (showError && current.current === id) setError(e.status === 404 ? 404 : -1);
+      return false;
     }
   }, [id]);
   useEffect(() => { setPage(null); setError(null); load(); }, [id]);  // eslint-disable-line
@@ -63,6 +69,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   const closedRef = useRef<(reason: string) => void>(() => {});
   const resetKey = useRef("");
   const frozen = useRef<SseProvider | null>(null);   // the session that was reset: its text is never saved
+  const [reloading, setReloading] = useState(false);  // a reset reload is in progress: the editor is read-only
   const filled = useRef<SseProvider | null>(null);   // the session whose document is filled (its editor is ready)
   const collabOff = useRef<string | null>(null);   // page id whose live session was closed: classic from now on
   const [iconPop, setIconPop] = useState<HTMLElement | null>(null);
@@ -193,20 +200,30 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   }, [flush]);
 
   // A reset (someone changed the page elsewhere, or the session was rebuilt): the text of the old log is dropped,
-  // the page reloads from the server, and a new session starts from its JSON (load bumps the version).
+  // the page reloads from the server, and a new session starts from its JSON (load bumps the version). While it
+  // reloads the editor is read-only. A failed reload is retried with backoff; when it keeps failing the page shows
+  // the "could not load" screen (load's own error state), never a live-looking editor that cannot save.
   const collabReset = (_reason: string) => {
-    if (resetKey.current === collabKey) return;   // one reload per session
+    if (resetKey.current === collabKey) return;   // one reload chain per session
     resetKey.current = collabKey;
     frozen.current = liveRef.current;             // the old session writes nothing more, even before the reload lands
+    setReloading(true);
     appRef.current.toast(t("This page was changed elsewhere, reloading"));
     const title = pending.current?.title;
     pending.current = title !== undefined ? { title } : null;
     dirty.current = title !== undefined;
     clearTimeout(timer.current);
+    const pid = pageIdRef.current;
     (async () => {
       if (title !== undefined) await flush();   // a title typed meanwhile is kept
       dirty.current = false;
-      await loadRef.current();
+      for (let i = 0; i < RELOAD_TRIES; i++) {
+        if (await loadRef.current(true, false)) { setReloading(false); return; }
+        if (pageIdRef.current !== pid) return;
+        await new Promise((r) => setTimeout(r, RELOAD_BACKOFF_MS * 2 ** i));
+      }
+      resetKey.current = "";                      // a later reset event may start a new chain
+      await loadRef.current(true, true);          // shows the "could not load" screen with Retry
     })();
   };
   resetRef.current = collabReset;
@@ -236,16 +253,25 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     return () => { alive = false; offs.forEach((f) => f()); p.destroy(); };
   }, [collabKey, collabOk]);  // eslint-disable-line
 
+  // the page was (re)loaded: a reset reload is over (a Retry after a failed reload lands here too)
+  useEffect(() => { setReloading(false); }, [version]);
   // the editor could not get content for the session: drop it and use the classic editor
   const collabFallback = () => {
     collab.provider?.destroy();
     setCollab({ key: collabKey, provider: null, ready: false });
   };
-  // the session was closed by the server (revoked, out of scope, too large): classic editor from now on
+  // the session was closed by the server (revoked, out of scope, too large): classic editor from now on. The text
+  // typed so far goes out first (the save queue is cleared before the reload, or the reload would be refused and the
+  // classic editor would save its stale copy over the session's text).
   closedRef.current = (reason: string) => {
     collabOff.current = pageId;
     if (reason === "revoked" || reason === "scope") appRef.current.toast(t("This page is no longer shared"));
-    void loadRef.current();   // remount with the page JSON, without a session
+    const pid = pageIdRef.current;
+    (async () => {
+      await flush();
+      dirty.current = false;
+      if (pageIdRef.current === pid) await loadRef.current();   // remount with the page JSON, without a session
+    })();
   };
 
   const update = async (patch: Record<string, any>) => {
@@ -322,13 +348,14 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
           <DatabaseView dbId={page.id} initial={page} readOnly={!editable} />
         ) : (
           <div data-page={page.id}>
-            {live && !liveReady ? <div className="cn-page-loading" /> : (
-              <Editor key={page.id + ":" + version + ":" + (live ? "live" : "classic")} page={page} editable={editable}
-                collab={liveReady ? live : null} onCollabFail={live ? collabFallback : undefined}
-                onCollabFilled={() => { filled.current = liveRef.current; }}
-                focusOnLoad={!page.title && !page.content.length} toolbarSlot={peek ? "cn-tb-peek" : "cn-tb-main"} outline={!peek}
-                onChange={(blocks) => { if (!liveRef.current || liveRef.current.isSaver) queue({ content: blocks }); }} />
-            )}
+            {/* connecting: the classic content is shown read-only (no blank page); a live session takes over when ready,
+                and an unavailable one leaves the classic editor, editable again */}
+            <Editor key={page.id + ":" + version + ":" + (live ? (liveReady ? "live" : "wait") : "classic")} page={page}
+              editable={editable && !reloading && !(live && !liveReady)}
+              collab={liveReady ? live : null} onCollabFail={live ? collabFallback : undefined}
+              onCollabFilled={() => { filled.current = liveRef.current; }}
+              focusOnLoad={!page.title && !page.content.length} toolbarSlot={peek ? "cn-tb-peek" : "cn-tb-main"} outline={!peek}
+              onChange={(blocks) => { if (!liveRef.current || liveRef.current.isSaver) queue({ content: blocks }); }} />
           </div>
         )}
         {loose.length > 0 && (

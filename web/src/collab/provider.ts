@@ -14,7 +14,7 @@ import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
 import { BASE, api, postRaw } from "../api";
 import {
-  CollabEvent, ReconnectPolicy, ResetGate, SeqTracker, applySequenced, decodeB64, parseEvent,
+  type CollabEvent, ReconnectPolicy, ResetGate, SeqTracker, applySequenced, decodeB64, parseEvent,
 } from "./protocol";
 
 export type CollabStatus = "connecting" | "online" | "offline";
@@ -59,6 +59,7 @@ export class SseProvider {
   private readonly name: string;
   private es: EventSource | null = null;
   private readonly tracker = new SeqTracker();
+  private initClaim: Promise<boolean> | null = null;
   private readonly policy = new ReconnectPolicy();
   private readonly gate = new ResetGate();
   private lastCompact = 0;
@@ -106,9 +107,17 @@ export class SseProvider {
     return this.connectPromise;
   }
 
-  /** Asks to fill the empty page. Only one client is granted; read links and non-empty logs get false. */
-  async claimInit(): Promise<boolean> {
-    if (!this.canWrite || !this.needsInit || !this.online || !this.clientId) return false;
+  /** Asks to fill the empty page. Only one client is granted; read links and non-empty logs get false.
+   *  Memoised: the request is sent once per provider, and every call gets its answer (React StrictMode runs the
+   *  editor's effect twice; the second run must not be told "not granted" for the grant of the first). */
+  claimInit(): Promise<boolean> {
+    if (this.initClaim) return this.initClaim;
+    if (!this.canWrite || !this.needsInit || !this.online || !this.clientId) return Promise.resolve(false);
+    this.initClaim = this.sendInit();
+    return this.initClaim;
+  }
+
+  private async sendInit(): Promise<boolean> {
     try {
       // an empty body: the server's /init route does not read one, and an unread JSON body would corrupt the next request
       const res = await postRaw(`${this.path}/init`, new Uint8Array(0), { "X-Collab-Client": this.clientId });
@@ -299,6 +308,12 @@ export class SseProvider {
     }, BACKLOG_QUIET_MS);
   }
 
+  /** A downgrade (403 on a write): no more edits from here, and the presence row says "reading" for this client. */
+  private setWritable(canWrite: boolean): void {
+    this.canWrite = canWrite;
+    this.awareness.setLocalStateField("canWrite", canWrite);
+  }
+
   private setSaver(isSaver: boolean): void {
     if (this.isSaver === isSaver) return;
     this.isSaver = isSaver;
@@ -381,7 +396,7 @@ export class SseProvider {
       return true;
     }
     if (res.status === 403) {
-      this.canWrite = false;
+      this.setWritable(false);
       this.pending = [];
       return true;
     }
