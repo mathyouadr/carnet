@@ -10,6 +10,7 @@ import { SseProvider } from "../collab/provider";
 import { Presence } from "../collab/Presence";
 import { colorFor, myName } from "../collab/identity";
 import { mayPostContent } from "../collab/saveGate";
+import { pendingCopy } from "./pendingCopy";
 import { DatabaseView, announce, useChanged } from "../db/DatabaseView";
 import { PropValue } from "../db/Cell";
 import { AddProperty, PropertyMenu } from "../db/Menus";
@@ -46,7 +47,7 @@ export function usePage(id: string | null) {
     }
   }, [id]);
   useEffect(() => { setPage(null); setError(null); load(); }, [id]);  // eslint-disable-line
-  return { page, setPage, error, load, version, setVersion, dirty };
+  return { page, setPage, error, setError, load, version, setVersion, dirty };
 }
 
 const COPY_KEY = (id: string) => `carnet:copy:${id}`;
@@ -58,7 +59,7 @@ function keepCopy(id: string, copy: { title?: string; content?: any[] }) {
 
 export function PageView({ pageId, editable, peek }: { pageId: string; editable: boolean; peek?: boolean }) {
   const app = useApp();
-  const { page, setPage, error, load, version, setVersion, dirty } = usePage(pageId);
+  const { page, setPage, error, setError, load, version, setVersion, dirty } = usePage(pageId);
   const pending = useRef<{ content?: any[]; title?: string } | null>(null);
   const timer = useRef<any>(null);
   const rev = useRef(0);
@@ -70,6 +71,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   const closedRef = useRef<(reason: string) => void>(() => {});
   const resetKey = useRef("");
   const frozen = useRef<SseProvider | null>(null);   // the session that was reset: its text is never saved
+  const orphanCopy = useRef<{ content?: any[]; title?: string } | null>(null);   // a copy kept by giveUp, offered after the reload
   const [reloading, setReloading] = useState(false);  // a reset reload is in progress: the editor is read-only
   const filled = useRef<SseProvider | null>(null);   // the session whose document is filled (its editor is ready)
   const collabOff = useRef<string | null>(null);   // page id whose live session was closed: classic from now on
@@ -174,6 +176,30 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     return false;
   };
 
+  // The session cannot be drained (saves keep failing): the unsaved text becomes a conflict copy and leaves the queue,
+  // and the page shows the "could not load" screen. Retry reloads from the server, then the copy is offered back.
+  // Never a remount from the stale JSON while unsaved text is alive.
+  const giveUp = (extra: { content?: any[]; title?: string } | null = null) => {
+    const copy = { ...(pendingCopy(pending.current) || {}), ...(extra || {}) };
+    pending.current = null;
+    dirty.current = false;
+    clearTimeout(timer.current);
+    if (Object.keys(copy).length) {
+      keepCopy(pageIdRef.current, copy);
+      orphanCopy.current = copy;
+    }
+    setError(-1);
+  };
+  // after the reload that follows a give-up: the copy is offered back
+  useEffect(() => {
+    const copy = orphanCopy.current;
+    if (!copy || !page) return;
+    orphanCopy.current = null;
+    appRef.current.toast(t("This page changed elsewhere. Your last edits are kept as a copy."), {
+      label: t("Restore my copy"), run: () => restoreCopy(copy),
+    });
+  }, [version]);  // eslint-disable-line
+
   const queue = useCallback((patch: { content?: any[]; title?: string }, delay = 700) => {
     // a content save only from the saver of a filled session (see saveGate.ts); the classic editor always may
     const cp = liveRef.current;
@@ -227,12 +253,16 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     setReloading(true);
     appRef.current.toast(t("This page was changed elsewhere, reloading"));
     const title = pending.current?.title;
+    // the old session's unsaved text is not written (the page JSON is the new truth): it becomes a copy, offered back
+    const dropped = pending.current?.content !== undefined ? { content: pending.current.content } : null;
     pending.current = title !== undefined ? { title } : null;
     dirty.current = title !== undefined;
     clearTimeout(timer.current);
+    if (dropped) orphanCopy.current = dropped;
     const pid = pageIdRef.current;
     (async () => {
-      if (await drain()) dirty.current = false;   // a title typed meanwhile is kept until it is saved
+      if (!(await drain())) { giveUp(dropped); return; }   // not even the title could land: keep the text as a copy, error screen
+      dirty.current = false;
       for (let i = 0; i < RELOAD_TRIES; i++) {
         if (await loadRef.current(true, false)) { setReloading(false); return; }
         if (pageIdRef.current !== pid) return;
@@ -291,12 +321,10 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     collabOff.current = pageId;
     if (reason === "revoked" || reason === "scope") appRef.current.toast(t("This page is no longer shared"));
     const pid = pageIdRef.current;
+    setReloading(true);   // no typing while the queue drains (a read-only editor cannot exhaust the retries)
     (async () => {
       // the save in flight must land before the reload reads the page (drain waits for it)
-      if (!(await drain())) {
-        appRef.current.toast(t("Your changes could not be saved: {msg}").replace("{msg}", t("the connection is down")));
-        return;
-      }
+      if (!(await drain())) { if (pageIdRef.current === pid) giveUp(); return; }
       dirty.current = false;
       if (pageIdRef.current === pid) await loadRef.current();   // remount with the page JSON, without a session
     })();
