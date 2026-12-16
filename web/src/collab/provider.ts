@@ -5,7 +5,7 @@
 //   - incoming: `hello` (new client id, epoch, saver, empty), then the backlog and live `update`s, `awareness`,
 //     `saver`, `reset`, `closed`. Reconnects open a new stream with since = last accepted seq.
 //   - outgoing: local doc updates are batched for 50 ms into one Y.mergeUpdates POST; they are sent only on a live
-//     stream, and a failed POST is re-queued and sent after reconnect.
+//     stream. A 5xx retries that POST with backoff; a network error or 404 reconnects (backoff, see ReconnectPolicy).
 // The provider never fills the document itself: when `needsInit` is set the editor calls claimInit() and, if granted,
 // fills `fragment` (Task 7). End of backlog (for connect()'s "ready"): 300 ms with no event after hello. Each backlog
 // event re-arms the timer, so a long backlog still counts as one burst. SSE heartbeat comments are invisible to
@@ -13,7 +13,9 @@
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
 import { BASE, api, postRaw } from "../api";
-import { CollabEvent, SeqTracker, decodeB64, encodeB64, parseEvent } from "./protocol";
+import {
+  CollabEvent, ReconnectPolicy, ResetGate, SeqTracker, applySequenced, decodeB64, parseEvent,
+} from "./protocol";
 
 export type CollabStatus = "connecting" | "online" | "offline";
 
@@ -31,8 +33,6 @@ const AWARENESS_MS = 100;
 const COMPACT_EVERY = 200;
 const BACKLOG_QUIET_MS = 300;
 const CONNECT_TIMEOUT_MS = 4000;
-const BACKOFF_MIN_MS = 1000;
-const BACKOFF_MAX_MS = 15000;
 const EVENT_NAMES = ["hello", "update", "awareness", "saver", "reset", "closed"] as const;
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -59,13 +59,14 @@ export class SseProvider {
   private readonly name: string;
   private es: EventSource | null = null;
   private readonly tracker = new SeqTracker();
+  private readonly policy = new ReconnectPolicy();
+  private readonly gate = new ResetGate();
   private lastCompact = 0;
   private compacting = false;
   private helloSeen = false;
   private online = false;
   private dead = false;
   private backlogDone = false;
-  private backoff = BACKOFF_MIN_MS;
   private connectPromise: Promise<"ready" | "unavailable"> | null = null;
   private resolveReady: ((r: "ready" | "unavailable") => void) | null = null;
   private status: CollabStatus | null = null;
@@ -75,6 +76,7 @@ export class SseProvider {
   private unavailableTimer: Timer | null = null;
   private quietTimer: Timer | null = null;
   private reconnectTimer: Timer | null = null;
+  private retryTimer: Timer | null = null;
   private flushTimer: Timer | null = null;
   private awTimer: Timer | null = null;
   private readonly listeners: Record<keyof ProviderEvents, Set<(...args: any[]) => void>> = {
@@ -160,30 +162,29 @@ export class SseProvider {
       this.stop();           // never connected: the page has no live edit here
       return;
     }
-    this.scheduleReconnect();
+    this.scheduleReconnect(this.policy.failure("network"));
   }
 
-  /** Reopens with since = the last accepted seq. `delay` undefined = the growing backoff. */
-  private scheduleReconnect(delay?: number): void {
+  /** Reopens with since = the last accepted seq, after `delay` ms. */
+  private scheduleReconnect(delay: number): void {
     if (this.dead || this.reconnectTimer !== null) return;
     this.closeStream();
     this.online = false;
     this.setStatus("offline");
-    const wait = delay ?? this.backoff;
-    if (delay === undefined) this.backoff = Math.min(this.backoff * 2, BACKOFF_MAX_MS);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.open();
-    }, wait);
+    }, delay);
   }
 
-  /** No more reconnects: the stream ended for good (closed, unavailable or destroyed). */
+  /** No more reconnects: the stream ended for good (closed, unavailable, corrupt or destroyed). */
   private stop(): void {
     this.dead = true;
     this.online = false;
     this.unavailableTimer = clear(this.unavailableTimer);
     this.quietTimer = clear(this.quietTimer);
     this.reconnectTimer = clear(this.reconnectTimer);
+    this.retryTimer = clear(this.retryTimer);
     this.flushTimer = clear(this.flushTimer);
     this.awTimer = clear(this.awTimer);
     this.closeStream();
@@ -202,23 +203,23 @@ export class SseProvider {
       case "hello":
         this.onHello(d);
         return;
-      case "update":
+      case "update": {
         this.armQuiet();
-        if (this.tracker.accept(d.seq)) {
-          try {
-            Y.applyUpdate(this.doc, decodeB64(d.data), this);
-          } catch {
-            // undecodable bytes: skipped, the seq is still consumed
-          }
-          this.maybeCompact();
+        const r = applySequenced(this.tracker, d.seq,
+          () => Y.applyUpdate(this.doc, decodeB64(d.data), this));
+        if (r === "corrupt") {
+          this.onCorrupt(d.seq);
+          return;
         }
+        if (r === "applied") this.maybeCompact();
         return;
+      }
       case "awareness":
         this.armQuiet();
         try {
           applyAwarenessUpdate(this.awareness, decodeB64(d.data), this);
         } catch {
-          // skipped
+          // an undecodable cursor message is dropped; cursors are not document content
         }
         return;
       case "saver":
@@ -242,14 +243,13 @@ export class SseProvider {
       this.tracker.last = 0;
       this.lastCompact = 0;
       this.pending = [];
-      this.emit("reset", { epoch: d.epoch, reason: "reconnect" });
+      if (this.gate.onReset(d.epoch)) this.emit("reset", { epoch: d.epoch, reason: "reconnect" });
       this.clientId = d.client;
       this.scheduleReconnect(0);
       return;
     }
     this.helloSeen = true;
     this.unavailableTimer = clear(this.unavailableTimer);
-    this.backoff = BACKOFF_MIN_MS;
     this.epoch = d.epoch;
     this.clientId = d.client;
     this.needsInit = d.empty;
@@ -267,7 +267,14 @@ export class SseProvider {
     this.tracker.last = 0;
     this.lastCompact = 0;
     this.pending = [];       // edits made against the old log are not sent into the new one
-    this.emit("reset", { epoch, reason });
+    if (this.gate.onReset(epoch)) this.emit("reset", { epoch, reason });
+  }
+
+  /** An update that cannot be applied means this doc has diverged from the log: stop here, the editor reloads. */
+  private onCorrupt(seq: number): void {
+    console.warn(`collab: update ${seq} of ${this.path} cannot be applied; the page must be reloaded`);
+    this.emit("reset", { epoch: this.epoch, reason: "corrupt" });
+    this.stop();
   }
 
   private closeWith(reason: string): void {
@@ -281,6 +288,7 @@ export class SseProvider {
     this.quietTimer = setTimeout(() => {
       this.quietTimer = null;
       this.backlogDone = true;
+      this.policy.settled();
       const r = this.resolveReady;
       this.resolveReady = null;
       r?.("ready");
@@ -305,7 +313,7 @@ export class SseProvider {
 
   // ------------------------------------------------------------------ outgoing edits
   private readonly onDocUpdate = (update: Uint8Array, origin: unknown): void => {
-    if (origin === this || this.dead || !this.canWrite) return;
+    if (origin === this || this.dead || !this.canWrite || this.gate.blocked) return;
     this.pending.push(update);
     if (this.flushTimer === null) {
       this.flushTimer = setTimeout(() => {
@@ -315,17 +323,17 @@ export class SseProvider {
     }
   };
 
-  /** Sends the queued edits, one POST at a time, in order. Nothing is sent while the stream is down. */
+  /** Sends the queued edits, one POST at a time, in order. Nothing is sent while the stream is down or blocked. */
   private async flush(): Promise<void> {
     if (this.flushing) return;
     this.flushing = true;
     try {
-      while (this.online && !this.dead && this.pending.length > 0) {
+      while (this.online && !this.dead && !this.gate.blocked && this.pending.length > 0) {
         const batch = this.pending;
         this.pending = [];
         const update = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
         if (!(await this.postUpdate(update))) {
-          this.pending.unshift(update);   // kept for the next stream
+          this.pending.unshift(update);   // kept: sent again on the retry or the next stream
           break;
         }
       }
@@ -334,21 +342,26 @@ export class SseProvider {
     }
   }
 
-  /** true = sent, or dropped on purpose; false = not delivered, keep it for after the reconnect. */
+  /** true = sent, or dropped on purpose; false = not delivered, keep it (a retry or a reconnect is scheduled). */
   private async postUpdate(update: Uint8Array): Promise<boolean> {
     let res: Response;
     try {
       res = await postRaw(`${this.path}/update`, update,
         { "X-Collab-Client": this.clientId, "X-Carnet-Collab": String(this.epoch) });
     } catch {
-      this.scheduleReconnect(0);
+      this.scheduleReconnect(this.policy.failure("network"));
       return false;
     }
-    if (res.ok) return true;
+    if (res.ok) {
+      this.policy.success();
+      return true;
+    }
     if (res.status === 409) {
+      // The page was reset elsewhere. Stop sending until the reset arrives; announce it once.
       const body = await res.json().catch(() => ({}));
       this.pending = [];
-      this.emit("reset", { epoch: typeof body?.epoch === "number" ? body.epoch : this.epoch, reason: "stale" });
+      const epoch = typeof body?.epoch === "number" ? body.epoch : this.epoch;
+      if (this.gate.onStale(epoch)) this.emit("reset", { epoch, reason: "stale" });
       return true;
     }
     if (res.status === 403) {
@@ -361,7 +374,18 @@ export class SseProvider {
       this.closeWith("too_large");
       return true;
     }
-    this.scheduleReconnect(0);   // 404 (subscriber gone) or a server error: resend on the new stream
+    if (res.status === 404) {
+      // the subscriber is gone: reconnect and send the update on the new stream
+      this.scheduleReconnect(this.policy.failure("notfound"));
+      return false;
+    }
+    // server error: retry this POST on the same stream, after a backoff
+    if (this.retryTimer === null) {
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        void this.flush();
+      }, this.policy.failure("server"));
+    }
     return false;
   }
 
@@ -381,7 +405,7 @@ export class SseProvider {
     const bytes = encodeAwarenessUpdate(this.awareness, [this.awareness.clientID]);
     try {
       const res = await postRaw(`${this.path}/awareness`, bytes, { "X-Collab-Client": this.clientId });
-      if (res.status === 404) this.scheduleReconnect(0);
+      if (res.status === 404) this.scheduleReconnect(this.policy.failure("notfound"));
     } catch {
       // no answer: the next change or the next stream sends it again
     }
@@ -397,7 +421,7 @@ export class SseProvider {
       { "X-Collab-Client": this.clientId, "X-Carnet-Collab": String(this.epoch) })
       .then((res) => {
         if (res.status === 204) this.lastCompact = upto;
-        else if (res.status === 404) this.scheduleReconnect(0);
+        else if (res.status === 404) this.scheduleReconnect(this.policy.failure("notfound"));
       })
       .catch(() => undefined)
       .finally(() => { this.compacting = false; });
