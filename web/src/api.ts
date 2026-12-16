@@ -2,7 +2,7 @@
 export const BOOT: {
   base: string; protected: boolean; loggedIn: boolean; version: string; title: string; lang: string;
   theme: string; maxUploadMb: number; ai?: { enabled: boolean; name: string; models?: string[] }; grammar?: boolean;
-  offline?: boolean; share?: boolean;
+  offline?: boolean; share?: boolean; ownerName?: string;
   guest?: { kind: "read" | "edit"; root: string; share_id: string };
 } = (window as any).CARNET || { base: "", protected: false, loggedIn: true, version: "dev", title: "Carnet", lang: "", theme: "", maxUploadMb: 50 };
 

@@ -1,23 +1,34 @@
-// Who the live-edit cursors and the presence row say you are. The name is kept in this browser only.
-import { t } from "../i18n";
+// Who the live-edit cursors and the presence row say you are, like Google Docs: the owner shows their name
+// (CARNET_OWNER_NAME), everyone else a random anonymous animal kept in this browser ("Anonymous Otter").
+import { BOOT } from "../api";
+import { LANG } from "../i18n";
+import { ANIMALS, anonName } from "./anon";
 
 const KEY = "carnet:collab-name";
+const ANON = "carnet:collab-anon";
 
-/** The name shown to the other participants: the stored one, or "You" (translated) when none is stored. */
+function anonIndex(): number {
+  try {
+    const v = Number(localStorage.getItem(ANON));
+    if (Number.isInteger(v) && v >= 0) return v;
+    const i = Math.floor(Math.random() * ANIMALS.length);
+    localStorage.setItem(ANON, String(i));
+    return i;
+  } catch { return Math.floor(Math.random() * ANIMALS.length); }
+}
+
+/** The name shown to the other participants: a name set in this browser, else the owner's configured name
+ *  (owner only), else this browser's anonymous animal. */
 export function myName(): string {
   try {
     const n = localStorage.getItem(KEY)?.trim();
     if (n) return n;
-  } catch { /* storage blocked: the default name */ }
-  return t("You");
+  } catch { /* storage blocked */ }
+  if (!BOOT.guest && BOOT.ownerName) return BOOT.ownerName;
+  return anonName(anonIndex(), LANG);
 }
 
-/** True when a name was stored in this browser (the guest name prompt is skipped then). */
-export function hasMyName(): boolean {
-  try { return !!localStorage.getItem(KEY)?.trim(); } catch { return false; }
-}
-
-/** Stores the name for this browser. An empty name removes it (back to the default). */
+/** Stores a chosen name for this browser. An empty name removes it (back to the default). */
 export function setMyName(n: string): void {
   try {
     const v = n.trim();

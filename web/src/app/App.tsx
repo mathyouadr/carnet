@@ -19,7 +19,6 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { TabBar } from "./Tabs";
 import { getSpellAuto, setSpellAuto } from "../editor/Grammar";
 import { guestCaps } from "./guest";
-import { GuestName } from "./GuestName";
 
 const IS_GUEST = !!BOOT.guest;
 const CAPS = guestCaps(BOOT);
@@ -327,7 +326,6 @@ function Main() {
       )}
       <Peek />
       <Toasts />
-      {IS_GUEST && BOOT.guest && <GuestName kind={BOOT.guest.kind} />}
       {app.graphOpen && <GraphView onClose={() => app.setGraphOpen(false)} />}
       {app.searchOpen && <SearchPalette onClose={() => app.setSearchOpen(false)} />}
       {trash && <Popover anchor={trash} onClose={() => setTrash(null)} width={380} placement="right-start"><TrashPanel onClose={() => setTrash(null)} /></Popover>}

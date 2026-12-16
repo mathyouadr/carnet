@@ -37,6 +37,7 @@ class Config:
     tokens: list[str] = field(default_factory=list)   # API tokens (Authorization: Bearer ...)
     lang: str = ""                      # "en" / "fr"; empty = browser language
     title: str = "Carnet"
+    owner_name: str = ""                # the owner's name on live-edit cursors (guests get random anonymous animals)
     extra_head: str = ""                # HTML injected in <head> (theme, analytics...)
     extra_body: str = ""                # HTML injected before </body>
     theme: str = ""                     # force "light" / "dark"; empty = user choice
@@ -112,7 +113,7 @@ class Config:
             data_dir=Path(e("CARNET_DATA_DIR", "") or Path.home() / ".local/share/carnet").expanduser(),
             base_path="/" + raw_base if raw_base else "", password=e("CARNET_PASSWORD", ""),
             tokens=[t.strip() for t in e("CARNET_TOKENS", "").split(",") if t.strip()],
-            lang=e("CARNET_LANG", ""), title=e("CARNET_TITLE", "Carnet"),
+            lang=e("CARNET_LANG", ""), title=e("CARNET_TITLE", "Carnet"), owner_name=e("CARNET_OWNER_NAME", "")[:40],
             extra_head=read("EXTRA_HEAD"), extra_body=read("EXTRA_BODY"), theme=e("CARNET_THEME", ""),
             secure_cookie=_bool(e("CARNET_SECURE_COOKIE")), trust_proxy=_bool(e("CARNET_TRUST_PROXY")),
             allowed_hosts=tuple(h.strip().lower() for h in e("CARNET_ALLOWED_HOSTS", "").split(",") if h.strip()),
