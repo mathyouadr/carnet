@@ -488,10 +488,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ owner API: live-edit rules
     def _api(self, method, path, query, body):
-        """The main entry's API call. An outside write resets the live document of its page; a collab save (the
-        X-Carnet-Collab header carrying the current epoch) keeps it. Writes to one page run under its page lock, so
-        the epoch check, the snapshot, the save and the reset are one step. Moves, trashes and restores close the
-        guest streams that are no longer in scope."""
+        status, out = self._api_out(method, path, query, body)
+        return self.json(status, out)
+
+    def _api_out(self, method, path, query, body):
+        """The main entry's API call, as (status, object). An outside write resets the live document of its page; a
+        collab save (the X-Carnet-Collab header carrying the current epoch) keeps it. Writes to one page run under its
+        page lock, so the epoch check, the snapshot, the save and the reset are one step. Moves, trashes and restores
+        close the guest streams that are no longer in scope. The share entry calls this too, for guest writes."""
         store = self.app.store
         page = PAGE_RX.fullmatch(path)
         try:
@@ -504,14 +508,14 @@ class Handler(BaseHTTPRequestHandler):
                 if row is not None:
                     return self._restore_version(row["page_id"], path, query, body)
         except Invalid as e:
-            return self.json(400, {"error": str(e)})
+            return 400, {"error": str(e)}
         scope = (method == "DELETE" and page is not None) or \
                 (method == "POST" and MOVE_RX.fullmatch(path) is not None) or \
                 (method == "POST" and path == "/api/trash/empty")
         status, out = self.app.api.handle(method, path, query, body)
         if status < 300 and scope:
             self.close_out_of_scope()
-        return self.json(status, out)
+        return status, out
 
     def _save_page(self, pid, path, query, body):
         """A content save. With the current epoch it is a collab save: no conflict check, a history floor if due.
@@ -531,20 +535,20 @@ class Handler(BaseHTTPRequestHandler):
                         store._snapshot(store._row(pid))      # the state before this save
                 reset = False
             elif hdr is not None and hdr.strip() == str(arrival):
-                return self.json(409, {"error": "stale", "epoch": current})
+                return 409, {"error": "stale", "epoch": current}
             else:
                 reset = True
             status, out = self.app.api.handle("POST", path, query, body)
             if status < 300 and reset:
                 hub.reset(pid, "changed")
-        return self.json(status, out)
+        return status, out
 
     def _restore_version(self, pid, path, query, body):
         with self.app.page_lock(pid):
             status, out = self.app.api.handle("POST", path, query, body)
             if status < 300:
                 self.app.hub.reset(pid, "changed")
-        return self.json(status, out)
+        return status, out
 
     def close_out_of_scope(self):
         """Close the guest streams whose page left its share (moved out, trashed, deleted) or whose share is gone.
@@ -923,10 +927,14 @@ class Handler(BaseHTTPRequestHandler):
         return self.json(200, {"matches": matches})
 
     # ------------------------------------------------------------------ uploads & files
-    def upload(self):
+    def upload(self, limit=None, relative=False):
+        """``limit``: the most bytes accepted (default CARNET_MAX_UPLOAD_MB). ``relative``: the URL is returned
+        without its leading slash (the share entry's guests resolve it under their own /s/<token>/ base)."""
         name = urllib.parse.unquote(self.headers.get("X-Filename") or "file")
+        if limit is None:
+            limit = self.app.c.max_upload_mb * 1024 * 1024
         try:
-            tmp = self.read_to_file(self.app.c.max_upload_mb * 1024 * 1024)
+            tmp = self.read_to_file(limit)
         except ValueError as e:
             return self.json(413 if "large" in str(e) else 400, {"error": f"upload refused ({e})"})
         mime = (self.headers.get("Content-Type") or "").split(";")[0].strip() or None
@@ -938,6 +946,8 @@ class Handler(BaseHTTPRequestHandler):
                                      self.headers.get("X-Page-Id") or None)
         finally:
             tmp.unlink(missing_ok=True)
+        if relative:
+            url = url.lstrip("/")
         return self.json(200, {"url": url, "name": name, "size": size})
 
     def import_upload(self, query):
@@ -1132,14 +1142,23 @@ def serve(config: Config):
     if not app.protected and config.host not in ("127.0.0.1", "localhost", "::1"):
         log.warning("No CARNET_PASSWORD is set and Carnet listens on %s: anyone who can reach this port can read "
                     "and change your notes. Set CARNET_PASSWORD unless the network is trusted.", config.host)
-    log.info("Carnet %s on http://%s:%s%s/  data=%s  auth=%s", __version__, config.host, config.port,
-             config.base_path, config.data_dir, mode)
+    log.info("Carnet %s on http://%s:%s%s/  data=%s  auth=%s",
+             __version__, config.host, config.port, config.base_path, config.data_dir, mode)
+    share = None
+    if config.share_port is not None:                  # off unless CARNET_SHARE_PORT is set
+        share = make_share_server(config, app, config.share_port)
+        threading.Thread(target=share.serve_forever, daemon=True).start()
+        log.info("Share links on http://%s:%s/s/<token>/  origin=%s", config.share_host, config.share_port,
+                 config.share_origin or "(not set)")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+        if share is not None:
+            share.shutdown()
+            share.server_close()
 
 
 def make_server(config: Config, port: int = 0):
@@ -1149,3 +1168,13 @@ def make_server(config: Config, port: int = 0):
     httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
     httpd.daemon_threads = True
     return httpd, app
+
+
+def make_share_server(config: Config, app: App, port: int = 0):
+    """The share listener: its own handler class (an allowlist, see share.py), bound to CARNET_SHARE_HOST.
+    Tests run it next to make_server, on the same App. Returns the httpd (not started)."""
+    from .share import RateLimiter, ShareHandler
+    handler = type("BoundShareHandler", (ShareHandler,), {"app": app, "limits": RateLimiter()})
+    httpd = ThreadingHTTPServer((config.share_host, port), handler)
+    httpd.daemon_threads = True
+    return httpd

@@ -1,0 +1,417 @@
+"""The share entry: allowlisted router, scope guard, guest API, limits, headers. One App, two listeners."""
+import http.client
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from carnet.server import make_share_server
+from tests.test_ai import ServerCase
+
+MB = 1024 * 1024
+INDEX = ("<!doctype html><html><head><!--BASE--><title>{{TITLE}}</title><!--EXTRA_HEAD--></head>"
+         "<body><script>window.BOOT={{BOOT}}</script><!--EXTRA_BODY--></body></html>")
+
+
+class ShareCase(ServerCase):
+    """Main listener and share listener on free ports, one App. The rate limiter is lenient here: the
+    dedicated limiter tests set their own."""
+
+    def setUp(self):
+        super().setUp()
+        from carnet.share import RateLimiter
+        self.share = make_share_server(self.app.c, self.app, 0)
+        self.share.RequestHandlerClass.limits = RateLimiter(rate=1e9, burst=10 **9)
+        self.sport = self.share.server_address[1]
+        threading.Thread(target=self.share.serve_forever, daemon=True).start()
+        s = self.store = self.app.store
+        self.top = s.create({"title": "Top"})["id"]
+        self.root = s.create({"title": "Root", "parent_id": self.top})["id"]
+        self.child = s.create({"title": "Child", "parent_id": self.root})["id"]
+        self.grand = s.create({"title": "Grand", "parent_id": self.child})["id"]
+        self.outside = s.create({"title": "Outside"})["id"]
+        self.read_share, self.read_tok = s.create_share(self.root, "read")
+        self.edit_share, self.edit_tok = s.create_share(self.root, "edit")
+
+    def tearDown(self):
+        self.share.shutdown()
+        self.share.server_close()
+        super().tearDown()
+
+    def sreq(self, method, path, body=None, data=None, headers=None):
+        """-> (status, headers, bytes) from the share listener."""
+        if data is None and body is not None:
+            data = json.dumps(body).encode()
+        h = {"Content-Type": "application/json"} if data is not None else {}
+        h.update(headers or {})
+        r = urllib.request.Request(f"http://127.0.0.1:{self.sport}{path}", data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(r, timeout=30) as res:
+                return res.status, res.headers, res.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def edit(self, method, path, body=None, headers=None, data=None):
+        return self.sreq(method, f"/s/{self.edit_tok}{path}", body=body, headers=headers, data=data)
+
+    def read(self, method, path, body=None, headers=None, data=None):
+        return self.sreq(method, f"/s/{self.read_tok}{path}", body=body, headers=headers, data=data)
+
+    def jbody(self, out):
+        return json.loads(out[2])
+
+
+class AllowlistCrawlTests(ShareCase):
+    """Every route of the main API, and the special paths of the main router, asked bare and under a valid link."""
+
+    def test_only_allowlisted_routes_answer_200_on_the_share_entry(self):
+        fid = self.store.add_file("x.txt", "text/plain", 3, self.outside)
+        (self.app.c.files_dir).mkdir(parents=True, exist_ok=True)
+        (self.app.c.files_dir / fid).write_bytes(b"abc")
+        paths = []
+        for _method, rx, _fn in self.app.api.routes:
+            p = rx.pattern[1:-1].replace("([a-z0-9]{4,32})", self.child).replace(r"(\d+)", "1")
+            self.assertNotIn("(", p, p)
+            paths.append(p)
+        paths += ["/api/ai", "/api/ai/chat", "/api/export.zip", "/api/import", "/api/search?q=a",
+                  "/api/trash/empty", "/api/settings", f"/files/{fid}/x", "/healthz", "/notes/",
+                  "/api/client-log", "/api/login", "/api/logout", "/sw.js", "/manifest.webmanifest",
+                  "/api/grammar", "/api/files", "/"]
+        allowed = {"/", "/api/bootstrap", "/api/pages/{id}", "/api/databases/{id}/rows", "/api/trash"}
+        seen_200 = set()
+        for path in paths:
+            for method in ("GET", "POST", "DELETE"):
+                st, _, _ = self.sreq(method, path)
+                self.assertEqual(st, 404, f"bare {method} {path} -> {st}")
+                st, _, _ = self.sreq(method, f"/s/{self.read_tok}{path}")
+                if st == 200:
+                    seen_200.add((method, path.split("?")[0].replace(self.child, "{id}")))
+        self.assertTrue(all(m == "GET" for m, _ in seen_200), seen_200)
+        self.assertLessEqual({p for _, p in seen_200}, allowed, seen_200)
+
+
+class ReadLinkTests(ShareCase):
+    def test_reads_in_tree_and_refuses_outside(self):
+        st, _, body = self.read("GET", f"/api/pages/{self.child}")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.jbody((st, _, body))["title"], "Child")
+        self.assertEqual(self.read("GET", f"/api/pages/{self.outside}")[0], 404)
+        self.assertEqual(self.read("GET", "/api/pages/nosuchpage1")[0], 404)
+
+    def test_read_link_cannot_write_in_tree_page(self):
+        self.assertEqual(self.read("POST", f"/api/pages/{self.child}", {"title": "x"})[0], 403)
+        self.assertEqual(self.read("DELETE", f"/api/pages/{self.child}")[0], 403)
+        self.assertEqual(self.read("POST", "/api/pages", {"parent_id": self.child, "title": "x"})[0], 403)
+        self.assertEqual(self.store.q1("SELECT title FROM pages WHERE id=?", (self.child,))["title"], "Child")
+
+    def test_root_is_the_top_of_the_path_and_outer_pages_are_not_listed(self):
+        mentioner = self.store.create({"title": "Mentioner", "content": [
+            {"id": "m1", "type": "paragraph", "props": {}, "children": [], "content": [
+                {"type": "pageMention", "props": {"pageId": self.grand}}]}]})["id"]
+        self.assertIn(mentioner, [b["id"] for b in self.store.page(self.grand)["backlinks"]])
+        st, _, body = self.read("GET", f"/api/pages/{self.grand}")
+        page = json.loads(body)
+        self.assertEqual([p["title"] for p in page["path"]], ["Root", "Child", "Grand"])
+        self.assertNotIn(mentioner, [b["id"] for b in page["backlinks"]])
+        st, _, body = self.read("GET", f"/api/pages/{self.root}")
+        self.assertEqual([p["title"] for p in json.loads(body)["path"]], ["Root"])
+        self.assertEqual(json.loads(body)["parent_id"], None)
+
+    def test_mention_of_an_outside_page_is_404(self):
+        self.store.update(self.child, {"content": [
+            {"id": "c1", "type": "paragraph", "props": {}, "children": [], "content": [
+                {"type": "pageMention", "props": {"pageId": self.outside}}]}]})
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.assertEqual(self.read("GET", f"/api/pages/{self.outside}")[0], 404)
+
+    def test_collab_stream_of_an_outside_page_is_404(self):
+        self.assertEqual(self.read("GET", f"/api/collab/{self.outside}?since=0")[0], 404)
+
+    def test_relation_values_and_targets_outside_the_tree_are_blanked(self):
+        other_db = self.store.create({"title": "Other", "kind": "database", "parent_id": self.top,
+                                      "schema": {"title_name": "Name", "properties": []}})["id"]
+        outside_row = self.store.create({"title": "far", "parent_id": other_db})["id"]
+        db = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": other_db}]}})["id"]
+        row = self.store.create({"title": "r", "parent_id": db,
+                                 "props": {"rel1": [self.child, outside_row]}})["id"]
+        st, _, body = self.read("GET", f"/api/pages/{db}")
+        page = json.loads(body)
+        self.assertEqual(page["schema"]["properties"][0]["database_id"], "")
+        self.assertEqual(page["rows"][0]["props"], {"rel1": [self.child]})
+        st, _, body = self.read("GET", f"/api/pages/{row}")
+        self.assertEqual(json.loads(body)["props"], {"rel1": [self.child]})
+        self.assertEqual(json.loads(body)["database"]["schema"]["properties"][0]["database_id"], "")
+        st, _, body = self.read("GET", f"/api/databases/{db}/rows")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["results"][0]["props"], {"rel1": [self.child]})
+
+    def test_row_of_an_outside_database_hides_its_title(self):
+        db = self.store.create({"title": "Secret DB", "kind": "database", "parent_id": self.top,
+                                "schema": {"title_name": "Name", "properties": []}})["id"]
+        row = self.store.create({"title": "shared row", "parent_id": db})["id"]
+        share, tok = self.store.create_share(row, "read")
+        st, _, body = self.sreq("GET", f"/s/{tok}/api/pages/{row}")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["database"]["title"], "")
+        self.assertNotIn("Secret DB", body.decode())
+
+    def test_guest_html_boot_headers_and_no_host_skin(self):
+        self.app.c.extra_head = "<meta name=\"host-marker\">"
+        self.app.c.extra_body = "<div id=\"host-marker-body\"></div>"
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "index.html").write_text(INDEX, encoding="utf-8")
+            with mock.patch("carnet.server.STATIC", Path(d)):
+                st, hdrs, body = self.sreq("GET", f"/s/{self.read_tok}/")
+                st2, _, body2 = self.sreq("GET", f"/s/{self.read_tok}/p/{self.child}")
+        self.assertEqual(st, 200)
+        text = body.decode()
+        self.assertIn('"guest"', text)
+        self.assertIn(f'<base href="/s/{self.read_tok}/">', text)
+        self.assertNotIn("host-marker", text)
+        self.assertEqual(st2, 200)
+        self.assertEqual(hdrs["X-Robots-Tag"], "noindex")
+        self.assertEqual(hdrs["Referrer-Policy"], "no-referrer")
+        self.assertEqual(hdrs["X-Frame-Options"], "DENY")
+        self.assertIsNone(hdrs.get("Set-Cookie"))
+        self.assertIn("connect-src 'self'", hdrs["Content-Security-Policy"])
+
+    def test_bootstrap_lists_only_the_tree_and_no_settings(self):
+        self.store.set_settings({"theme": "x"})
+        st, _, body = self.read("GET", "/api/bootstrap")
+        data = json.loads(body)
+        self.assertEqual(st, 200)
+        self.assertEqual(sorted(p["title"] for p in data["tree"]), ["Child", "Grand", "Root"])
+        self.assertEqual(data["settings"], {})
+        self.assertFalse(data["info"]["ai"]["enabled"])
+        self.assertFalse(data["info"]["offline"])
+        self.assertEqual(data["info"]["guest"]["root"], self.root)
+        self.assertEqual(data["info"]["guest"]["kind"], "read")
+
+    def test_logs_never_carry_the_token(self):
+        with self.assertLogs("carnet", "INFO") as logs:
+            self.read("GET", f"/api/pages/{self.child}")
+        self.assertTrue(logs.output)
+        self.assertFalse(any(self.read_tok in line for line in logs.output), logs.output)
+
+
+class EditLinkTests(ShareCase):
+    def test_create_trash_and_restore_a_sub_page(self):
+        st, _, body = self.edit("POST", "/api/pages", {"parent_id": self.root, "title": "Made"})
+        self.assertEqual(st, 200, body)
+        made = json.loads(body)
+        self.assertEqual([p["title"] for p in made["path"]], ["Root", "Made"])
+        self.assertEqual(self.edit("DELETE", f"/api/pages/{made['id']}")[0], 200)
+        self.assertEqual([t["id"] for t in json.loads(self.edit("GET", "/api/trash")[2])["results"]], [made["id"]])
+        self.assertEqual(self.edit("GET", f"/api/pages/{made['id']}")[0], 404)
+        self.assertEqual(self.edit("POST", f"/api/pages/{made['id']}/restore")[0], 200)
+        self.assertEqual(self.edit("GET", f"/api/pages/{made['id']}")[0], 200)
+
+    def test_forever_and_trashing_the_root_are_refused(self):
+        self.assertEqual(self.edit("DELETE", f"/api/pages/{self.child}?forever=1")[0], 403)
+        self.assertEqual(self.store.q1("SELECT 1 FROM pages WHERE id=?", (self.child,)) is not None, True)
+        self.assertEqual(self.edit("DELETE", f"/api/pages/{self.root}")[0], 403)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.root}/move", {"parent_id": self.child})[0], 403)
+
+    def test_move_to_an_outside_parent_is_404_and_the_page_stays(self):
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}/move", {"parent_id": self.outside})[0], 404)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}/move", {})[0], 404)
+        self.assertTrue(self.store.in_tree(self.root, self.child))
+
+    def test_move_and_duplicate_inside_the_tree(self):
+        st, _, body = self.edit("POST", f"/api/pages/{self.grand}/move", {"parent_id": self.root})
+        self.assertEqual(st, 200, body)
+        self.assertTrue(self.store.in_tree(self.root, self.grand))
+        st, _, body = self.edit("POST", f"/api/pages/{self.child}/duplicate")
+        self.assertEqual(st, 200, body)
+        self.assertTrue(self.store.in_tree(self.root, json.loads(body)["id"]))
+
+    def test_body_keys_are_limited_and_a_guest_cannot_pass_parent_or_favorite(self):
+        st, _, body = self.edit("POST", f"/api/pages/{self.child}", {
+            "title": "New", "favorite": 1, "parent_id": self.outside, "is_template": 1, "append": True})
+        self.assertEqual(st, 200, body)
+        row = self.store.page(self.child)
+        self.assertEqual(row["title"], "New")
+        self.assertIsNone(row["favorite"])
+        self.assertEqual(row["parent_id"], self.root)
+        self.assertFalse(row["is_template"])
+
+    def test_pasted_javascript_link_comes_back_as_plain_text(self):
+        block = {"id": "p1", "type": "paragraph", "props": {}, "children": [], "content": [
+            {"type": "link", "href": "javascript:alert(1)",
+             "content": [{"type": "text", "text": "click me", "styles": {}}]}]}
+        st, _, body = self.edit("POST", f"/api/pages/{self.child}", {"content": [block]})
+        self.assertEqual(st, 200, body)
+        st, _, body = self.read("GET", f"/api/pages/{self.child}")
+        self.assertNotIn("javascript", body.decode())
+        self.assertIn("click me", body.decode())
+
+    def test_restoring_under_a_trashed_parent_is_refused(self):
+        self.assertEqual(self.edit("DELETE", f"/api/pages/{self.grand}")[0], 200)
+        self.assertEqual(self.edit("DELETE", f"/api/pages/{self.child}")[0], 200)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.grand}/restore")[0], 409)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}/restore")[0], 200)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.grand}/restore")[0], 200)
+
+    def test_trash_list_is_limited_to_the_tree(self):
+        self.store.trash(self.outside)
+        self.edit("DELETE", f"/api/pages/{self.grand}")
+        ids = [t["id"] for t in json.loads(self.edit("GET", "/api/trash")[2])["results"]]
+        self.assertEqual(ids, [self.grand])
+
+    def test_database_row_creation_and_relation_scope(self):
+        db = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root,
+                                "schema": {"title_name": "Name", "properties": [
+                                    {"id": "u1", "name": "Site", "type": "url"}]}})["id"]
+        st, _, body = self.edit("POST", f"/api/databases/{db}/rows",
+                                {"title": "row", "props": {"Site": "javascript:alert(2)"}})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(json.loads(body)["props"], {})
+        self.assertEqual(self.edit("POST", f"/api/databases/{self.outside}/rows", {"title": "x"})[0], 404)
+
+    def test_template_use_needs_template_and_parent_in_tree(self):
+        tpl = self.store.create({"title": "Tpl", "parent_id": self.root, "is_template": True})["id"]
+        st, _, body = self.edit("POST", f"/api/templates/{tpl}/use", {"parent_id": self.child, "title": "From"})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.edit("POST", f"/api/templates/{tpl}/use", {"parent_id": self.outside})[0], 404)
+
+
+class UploadTests(ShareCase):
+    def test_upload_into_the_tree_is_served_under_the_link(self):
+        st, _, body = self.edit("POST", "/api/files", headers={"X-Page-Id": self.child, "X-Filename": "a.txt"},
+                                data=b"hello")
+        self.assertEqual(st, 200, body)
+        url = json.loads(body)["url"]
+        self.assertFalse(url.startswith("/"), url)
+        st, _, data = self.edit("GET", "/" + url)
+        self.assertEqual((st, data), (200, b"hello"))
+
+    def test_upload_to_outside_page_or_by_read_link_refused(self):
+        self.assertEqual(self.edit("POST", "/api/files", headers={"X-Page-Id": self.outside}, data=b"x")[0], 404)
+        self.assertEqual(self.edit("POST", "/api/files", data=b"x")[0], 400)
+        self.assertEqual(self.read("POST", "/api/files", headers={"X-Page-Id": self.child}, data=b"x")[0], 403)
+
+    def test_file_of_an_outside_page_is_404_even_if_referenced(self):
+        fid = self.store.add_file("secret.txt", "text/plain", 3, self.outside)
+        self.app.c.files_dir.mkdir(parents=True, exist_ok=True)
+        (self.app.c.files_dir / fid).write_bytes(b"abc")
+        self.store.update(self.child, {"content": [{"id": "i1", "type": "image", "props": {
+            "url": f"/files/{fid}/secret.txt"}, "children": []}]})
+        self.assertEqual(self.read("GET", f"/files/{fid}/secret.txt")[0], 404)
+
+    def test_twenty_mb_plus_one_is_413(self):
+        st, _, _ = self.edit("POST", "/api/files", headers={"X-Page-Id": self.child},
+                             data=b"\0" * (20 * MB + 1))
+        self.assertEqual(st, 413)
+
+    def test_quota_is_per_share_and_refused_with_413(self):
+        self.app.c.share_quota_mb = 1
+        self.assertEqual(self.edit("POST", "/api/files", headers={"X-Page-Id": self.child},
+                                   data=b"a" * 600_000)[0], 200)
+        self.assertEqual(self.edit("POST", "/api/files", headers={"X-Page-Id": self.child},
+                                   data=b"a" * 600_000)[0], 413)
+
+
+class TokenAndLimitTests(ShareCase):
+    def test_revoked_token_is_404(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.store.revoke_share(self.read_share["id"])
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 404)
+
+    def test_bad_tokens_lock_out_the_ip_only(self):
+        self.app.c.share_trusted_proxy = "127.0.0.1"
+        bogus = "A" * 22
+        for _ in range(10):
+            st, _, _ = self.sreq("GET", f"/s/{bogus}/api/bootstrap", headers={"X-Forwarded-For": "198.51.100.7"})
+            self.assertEqual(st, 404)
+        st, _, _ = self.sreq("GET", f"/s/{self.read_tok}/api/bootstrap",
+                             headers={"X-Forwarded-For": "198.51.100.7"})
+        self.assertEqual(st, 429)
+        st, _, _ = self.sreq("GET", f"/s/{self.read_tok}/api/bootstrap",
+                             headers={"X-Forwarded-For": "198.51.100.8"})
+        self.assertEqual(st, 200)
+
+    def test_untrusted_peer_gets_no_answer_when_a_proxy_is_set(self):
+        self.app.c.share_trusted_proxy = "10.9.9.9"
+        with self.assertRaises((http.client.HTTPException, ConnectionError)):
+            conn = http.client.HTTPConnection("127.0.0.1", self.sport, timeout=10)
+            conn.request("GET", f"/s/{self.read_tok}/api/bootstrap")
+            conn.getresponse()
+
+    def test_unexpected_error_is_a_generic_500(self):
+        with mock.patch("carnet.share.ShareAPI.handle", side_effect=RuntimeError("secret-detail")), \
+                self.assertLogs("carnet", "ERROR"):
+            st, hdrs, body = self.read("GET", "/api/bootstrap")
+        self.assertEqual(st, 500)
+        self.assertEqual(json.loads(body), {"error": "internal error"})
+        self.assertNotIn(b"secret-detail", body)
+        self.assertEqual(hdrs["X-Robots-Tag"], "noindex")
+
+    def test_deep_or_broken_json_is_400_never_500(self):
+        deep = ("[" * 100_000 + "]" * 100_000).encode()
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}", data=deep)[0], 400)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}", data=b"\xff\xfe{")[0], 400)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}", data=b"{")[0], 400)
+        self.assertEqual(self.edit("POST", f"/api/pages/{self.child}", data=b"[1]")[0], 400)
+
+    def test_paths_outside_the_link_and_unknown_tokens_are_404(self):
+        self.assertEqual(self.sreq("GET", "/s/short")[0], 404)
+        self.assertEqual(self.sreq("GET", f"/s/{'B' * 22}/api/bootstrap")[0], 404)
+        self.assertEqual(self.sreq("GET", f"/s/{self.read_tok}/../api/bootstrap")[0], 404)
+
+
+class LimiterUnitTests(unittest.TestCase):
+    def test_token_bucket_burst_and_refill_per_ip(self):
+        from carnet.share import RateLimiter
+        now = [0.0]
+        rl = RateLimiter(clock=lambda: now[0])
+        self.assertEqual(sum(rl.allow("1.2.3.4") for _ in range(100)), 60)
+        now[0] += 1.0
+        self.assertEqual(sum(rl.allow("1.2.3.4") for _ in range(100)), 20)
+        self.assertTrue(rl.allow("5.6.7.8"))
+
+    def test_lockout_after_ten_bad_tokens_for_15_minutes(self):
+        from carnet.share import RateLimiter
+        now = [0.0]
+        rl = RateLimiter(clock=lambda: now[0])
+        for _ in range(9):
+            rl.bad_token("ip")
+        self.assertFalse(rl.locked("ip"))
+        rl.bad_token("ip")
+        self.assertTrue(rl.locked("ip"))
+        self.assertFalse(rl.locked("other"))
+        now[0] += 899
+        self.assertTrue(rl.locked("ip"))
+        now[0] += 2
+        self.assertFalse(rl.locked("ip"))
+
+    def test_sse_streams_capped_per_ip_and_per_page(self):
+        from carnet.share import RateLimiter
+        rl = RateLimiter()
+        for i in range(10):
+            self.assertTrue(rl.open_stream("ip", f"p{i}"))
+        self.assertFalse(rl.open_stream("ip", "p99"))
+        rl.close_stream("ip", "p0")
+        self.assertTrue(rl.open_stream("ip", "p99"))
+        for i in range(30):
+            self.assertTrue(rl.open_stream(f"x{i}", "same"))
+        self.assertFalse(rl.open_stream("fresh", "same"))
+
+    def test_memory_stays_bounded(self):
+        from carnet.share import RateLimiter
+        rl = RateLimiter()
+        for i in range(RateLimiter.MAX_KEYS + 500):
+            ip = f"10.{i // 65536 % 256}.{i // 256 % 256}.{i % 256}"
+            rl.allow(ip)
+            rl.bad_token(ip)
+        self.assertLessEqual(len(rl._buckets), RateLimiter.MAX_KEYS)
+        self.assertLessEqual(len(rl._bad), RateLimiter.MAX_KEYS)
+
+
+if __name__ == "__main__":
+    unittest.main()
