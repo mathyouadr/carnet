@@ -8,6 +8,10 @@
 //! the server answers, the window navigates to it. The Carnet page itself
 //! never gets access to Tauri's IPC: the only capability is bound to the
 //! bundled shell, so a compromised server can't call native code.
+//!
+//! Updates come from the GitHub releases (`latest.json`, signed with the
+//! updater key): checked at launch and every 6 hours, downloaded in the
+//! background, then installed after the user agrees in a native dialog.
 
 use std::{
     fs,
@@ -22,7 +26,9 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
     AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_window_state::StateFlags;
 
 const MAIN: &str = "main";
@@ -309,6 +315,81 @@ fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
+// ---- updates ------------------------------------------------------------------------------------------
+
+/// How often a running app looks for a new release.
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+fn french() -> bool {
+    sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("fr"))
+}
+
+/// Ask a yes/no question in a native dialog (never on the main thread).
+fn ask(app: &AppHandle, title: &str, text: &str, yes: &str, no: &str) -> bool {
+    app.dialog()
+        .message(text)
+        .title(title)
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(yes.into(), no.into()))
+        .blocking_show()
+}
+
+/// Check, download, then offer to restart. `Ok(true)` = the user said "later":
+/// stop asking until the next launch. Runs on the updater thread (the
+/// dialog blocks it, never the main thread).
+async fn update_once(app: &AppHandle) -> Result<bool, String> {
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(update) = update else { return Ok(false) };
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    let fr = french();
+    let (title, text, yes, no) = if fr {
+        (
+            "Mise à jour de Carnet",
+            format!("La version {} de Carnet est prête (vous avez la {}).\nRedémarrer maintenant pour l'installer ?", update.version, update.current_version),
+            "Redémarrer",
+            "Plus tard",
+        )
+    } else {
+        (
+            "Carnet update",
+            format!("Carnet {} is ready (you have {}).\nRestart now to install it?", update.version, update.current_version),
+            "Restart",
+            "Later",
+        )
+    };
+    let yes_now = ask(app, title, &text, yes, no);
+    if !yes_now {
+        return Ok(true);
+    }
+    update.install(bytes).map_err(|e| e.to_string())?;
+    app.restart();
+}
+
+fn watch_updates(app: AppHandle) {
+    if cfg!(debug_assertions) {
+        return; // `tauri dev` builds aren't bundles: nothing to update
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5)); // let the window open first
+        loop {
+            match tauri::async_runtime::block_on(update_once(&app)) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => eprintln!("update check failed: {e}"),
+            }
+            std::thread::sleep(UPDATE_EVERY);
+        }
+    });
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -324,6 +405,8 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             server: Mutex::new(None),
             shell: Mutex::new(None),
@@ -337,6 +420,7 @@ fn main() {
                 .and_then(|s| core::normalize(&s).ok());
             *handle.state::<AppState>().server.lock().unwrap() = saved;
             build_main(handle)?;
+            watch_updates(handle.clone());
             Ok(())
         })
         .run(tauri::generate_context!())

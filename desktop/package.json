@@ -1,7 +1,7 @@
 {
   "name": "carnet-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Carnet desktop app (Tauri)",
   "license": "AGPL-3.0-or-later",
   "scripts": {
