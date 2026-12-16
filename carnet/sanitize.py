@@ -55,6 +55,7 @@ _CELL_PROPS = frozenset({"backgroundColor", "textColor", "textAlignment", "colsp
 _TABLE_KEYS = frozenset({"type", "columnWidths", "headerRows", "headerCols", "rows"})
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+MAX_DEPTH = 64                                           # block nesting limit (guards recursion)
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.I)      # what safe.ts calls a scheme
 _LINK_OK = re.compile(r"^(https?|mailto|tel):", re.I)   # safe.ts LINK_OK
 _HTTP = re.compile(r"^https?://", re.I)                  # safe.ts safeEmbed (web part)
@@ -119,6 +120,11 @@ def _styles(s) -> dict:
     return out
 
 
+def _text_node(n: dict) -> dict:
+    txt = n.get("text")
+    return {"type": "text", "text": txt if isinstance(txt, str) else "", "styles": _styles(n.get("styles"))}
+
+
 def _inline(nodes) -> list:
     out: list = []
     if not isinstance(nodes, list):
@@ -127,11 +133,13 @@ def _inline(nodes) -> list:
         if not isinstance(n, dict):
             continue
         t = n.get("type")
+        if not isinstance(t, str):
+            continue
         if t == "text":
-            txt = n.get("text")
-            out.append({"type": "text", "text": txt if isinstance(txt, str) else "", "styles": _styles(n.get("styles"))})
+            out.append(_text_node(n))
         elif t == "link":
-            inner = [x for x in _inline(n.get("content")) if x["type"] == "text"]
+            src = n.get("content") if isinstance(n.get("content"), list) else []
+            inner = [_text_node(x) for x in src if isinstance(x, dict) and x.get("type") == "text"]
             href = safe_href(n.get("href"))
             if href:
                 out.append({"type": "link", "href": href, "content": inner or [{"type": "text", "text": href, "styles": {}}]})
@@ -171,10 +179,10 @@ def _table(c):
     return out
 
 
-def _block(b: dict) -> list:
+def _block(b: dict, depth: int) -> list:
     t = b.get("type")
-    if t not in BLOCK_PROPS:            # unknown block: dropped, its children move up
-        return _blocks(b.get("children"))
+    if not isinstance(t, str) or t not in BLOCK_PROPS:   # unknown block: dropped, its children move up
+        return _blocks(b.get("children"), depth + 1)
     props = _props(b.get("props"), BLOCK_PROPS[t])
     if t in _URL_BLOCKS and "url" in props:
         props["url"] = safe_url(props["url"], embed=(t == "embed"))
@@ -187,11 +195,13 @@ def _block(b: dict) -> list:
         c = _table(b["content"])
         if c is not None:
             out["content"] = c
-    out["children"] = _blocks(b.get("children"))
+    out["children"] = _blocks(b.get("children"), depth + 1)
     return [out]
 
 
-def _blocks(items) -> list:
+def _blocks(items, depth: int = 0) -> list:
+    if depth > MAX_DEPTH:
+        raise Invalid("blocks nested too deeply")
     if items is None:
         return []
     if not isinstance(items, list):
@@ -200,7 +210,7 @@ def _blocks(items) -> list:
     for b in items:
         if not isinstance(b, dict):
             raise Invalid("each block must be an object")
-        out.extend(_block(b))
+        out.extend(_block(b, depth))
     return out
 
 
@@ -208,4 +218,5 @@ def clean_blocks(blocks: list) -> list:
     """A copy of `blocks` with only what Carnet's editor can produce; raises Invalid on bad structure."""
     if not isinstance(blocks, list):
         raise Invalid("blocks must be a list")
-    return _blocks(blocks)
+    return _blocks(blocks, 0)
+

@@ -88,6 +88,57 @@ class CleanBlocksTest(unittest.TestCase):
         b = [{"type": "image", "props": {"url": "data:image/svg+xml,<svg/>"}, "children": []}]
         self.assertEqual(clean_blocks(b)[0]["props"]["url"], "")
 
+    def test_non_string_block_type_is_dropped_not_a_crash(self):
+        # a guest-supplied list or dict as `type` must not raise TypeError (unhashable): it is an unknown block
+        para = {"type": "paragraph", "props": {}, "content": [text("kept")], "children": []}
+        for t in (["paragraph"], {}, 1, None, True):
+            self.assertEqual(clean_blocks([{"type": t, "children": [para]}]), [para], repr(t))
+            self.assertEqual(clean_blocks([{"type": t}]), [], repr(t))
+
+    def test_non_string_inline_type_is_dropped(self):
+        b = [{"type": "paragraph", "props": {}, "children": [], "content": [
+            {"type": ["text"], "text": "a"}, {"type": {}, "text": "b"}, {"type": 3, "text": "c"},
+            {"type": "pageMention", "props": {"pageId": ["x"]}}, text("d")]}]
+        self.assertEqual(clean_blocks(b)[0]["content"], [{"type": "pageMention", "props": {"pageId": ["x"]}}, text("d")])
+
+    def test_non_string_values_in_props_and_styles_do_not_crash(self):
+        b = [{"type": "image", "props": {"url": ["https://a.b"], "name": {}, "caption": 3}, "children": []},
+             {"type": "embed", "props": {"url": {"u": 1}}, "children": []},
+             {"type": "paragraph", "props": {"textColor": ["red"]}, "children": [], "content": [
+                 {"type": "link", "href": {"x": 1}, "content": [text("L")]},
+                 {"type": "text", "text": ["not", "a", "string"], "styles": {"bold": ["x"], "textColor": 5}},
+                 {"type": "text", "text": "s", "styles": ["bold"]}]}]
+        out = clean_blocks(b)
+        self.assertEqual(out[0]["props"]["url"], "")
+        self.assertEqual(out[0]["props"]["name"], {})
+        self.assertEqual(out[1]["props"]["url"], "")
+        self.assertEqual(out[2]["props"], {"textColor": ["red"]})
+        self.assertEqual(out[2]["content"], [text("L"), text("", ), text("s")])
+
+    def test_table_with_non_string_values_does_not_crash(self):
+        t = {"type": "table", "props": {}, "children": [], "content": {"type": "tableContent", "rows": [
+            {"cells": [{"type": ["tableCell"], "content": {"x": 1}, "props": ["x"]}, ["junk"]]}]}}
+        cells = clean_blocks([t])[0]["content"]["rows"][0]["cells"]
+        self.assertEqual(cells[0], {"type": "tableCell", "content": []})
+        self.assertEqual(cells[1], [])
+
+    def test_nesting_depth_is_bounded_with_invalid(self):
+        def nest(n):
+            node = {"type": "paragraph", "props": {}, "content": [], "children": []}
+            for _ in range(n):
+                node = {"type": "paragraph", "props": {}, "content": [], "children": [node]}
+            return [node]
+        self.assertEqual(len(clean_blocks(nest(10))), 1)
+        with self.assertRaises(Invalid):
+            clean_blocks(nest(200))
+
+    def test_deeply_nested_link_content_does_not_recurse(self):
+        node = text("core")
+        for _ in range(5000):
+            node = {"type": "link", "href": "https://a.b", "content": [node]}
+        b = [{"type": "paragraph", "props": {}, "children": [], "content": [node]}]
+        self.assertEqual(clean_blocks(b)[0]["content"][0]["type"], "link")
+
     def test_image_data_url_is_emptied(self):
         b = [{"type": "image", "props": {"url": "data:text/html,<script>", "name": "n", "caption": ""}, "children": []}]
         self.assertEqual(clean_blocks(b)[0]["props"]["url"], "")
