@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ImagePlus, Smile, ChevronRight, FileText, Plus, Link2 } from "lucide-react";
-import { api, getCacheState, Page, Property, Schema } from "../api";
+import { api, BOOT, getCacheState, Page, Property, Schema } from "../api";
 import { pagePath, useApp } from "../app/store";
 import { relTime, t } from "../i18n";
 import { Popover } from "../ui/Popover";
@@ -57,6 +57,7 @@ const kstore = (): KeptStore | null => { try { return localStorage; } catch { re
 export function PageView({ pageId, editable, peek }: { pageId: string; editable: boolean; peek?: boolean }) {
   const app = useApp();
   const { page, setPage, error, setError, load, version, setVersion, dirty } = usePage(pageId);
+  const [gone, setGone] = useState(false);          // a guest's share was revoked or the page left the share: no editor
   const pending = useRef<{ content?: any[]; title?: string } | null>(null);
   const timer = useRef<any>(null);
   const rev = useRef(0);
@@ -380,6 +381,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   // classic editor would save its stale copy over the session's text).
   closedRef.current = (reason: string) => {
     collabOff.current = pageId;
+    if (BOOT.guest && (reason === "revoked" || reason === "scope")) { setGone(true); return; }   // a guest's link is over
     if (reason === "revoked" || reason === "scope") appRef.current.toast(t("This page is no longer shared"));
     const pid = pageIdRef.current;
     setReloading(true);   // no typing while the queue drains (a read-only editor cannot exhaust the retries)
@@ -425,6 +427,12 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   walk(page.content);
   const loose = isDb ? [] : app.children(page.id).filter((c) => !referenced.has(c.id) && !c.is_template);
 
+  if (gone) return (
+    <div className="cn-guest-gone" role="status">
+      <h1>{t("This page is no longer shared")}</h1>
+      <p>{t("The owner stopped sharing it, or the link was revoked.")}</p>
+    </div>
+  );
   return (
     <div className={cls}>
       {page.cover && (

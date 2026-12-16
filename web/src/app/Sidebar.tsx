@@ -7,6 +7,7 @@ import { api, BOOT, Summary } from "../api";
 import { pagePath, useApp } from "./store";
 import { t } from "../i18n";
 import { PageMenu, MenuAnchor, useContextTrigger } from "./PageMenu";
+import { guestCaps } from "./guest";
 
 const EXP_KEY = "carnet:expanded";
 
@@ -29,9 +30,10 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
   const [menu, setMenu] = useState<{ el: MenuAnchor; p: Summary } | null>(null);
   const [drop, setDrop] = useState<DropPos>(null);
   const [dragId, setDragId] = useState<string | null>(null);
-  const roots = app.children(null).filter((p) => !p.is_template && !p.readonly);
-  const mdRoots = app.children(null).filter((p) => p.readonly);
-  const favs = useMemo(() => app.tree.filter((p) => p.favorite).sort((a, b) => (a.favorite || 0) - (b.favorite || 0)), [app.tree]);
+  const roots = BOOT.guest ? [app.byId.get(BOOT.guest.root)].filter((p): p is Summary => !!p) : app.children(null).filter((p) => !p.is_template && !p.readonly);
+  const mdRoots = BOOT.guest ? [] : app.children(null).filter((p) => p.readonly);
+  const caps = guestCaps(BOOT);
+  const favs = useMemo(() => (BOOT.guest ? [] : app.tree.filter((p) => p.favorite).sort((a, b) => (a.favorite || 0) - (b.favorite || 0))), [app.tree]);
 
   // keep the current page visible: expand its ancestors
   useEffect(() => {
@@ -86,11 +88,11 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
       <Fragment key={p.id}>
         <div className={`cn-node ${active ? "active" : ""} ${dp ? "drop-" + dp : ""} ${dragId === p.id ? "dragging" : ""}`}
           style={{ paddingLeft: 6 + depth * 14 }}
-          draggable={!p.readonly}
+          draggable={!p.readonly && caps.edit}
           onDragStart={(e) => { e.dataTransfer.setData("text/carnet-page", p.id); e.dataTransfer.effectAllowed = "move"; setDragId(p.id); }}
           onDragEnd={() => { setDragId(null); setDrop(null); }}
           onDragOver={(e) => {
-            if (!dragId || dragId === p.id || p.readonly) return;
+            if (!dragId || dragId === p.id || p.readonly || !caps.edit) return;
             e.preventDefault();
             const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
             const y = (e.clientY - r.top) / r.height;
@@ -111,7 +113,7 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
           <a className="cn-node-tx" href={pagePath(p.id)} onClick={(e) => e.preventDefault()} draggable={false}>{p.title || t("Untitled")}</a>
           <span className="cn-node-act">
             <button type="button" title={t("More")} onClick={(e) => { e.stopPropagation(); setMenu({ el: e.currentTarget, p }); }}><MoreHorizontal size={15} /></button>
-            {!p.readonly && <button type="button" title={t("Add a sub-page")} onClick={(e) => { e.stopPropagation(); addChild(p); }}><Plus size={15} /></button>}
+            {!p.readonly && caps.edit && <button type="button" title={t("Add a sub-page")} onClick={(e) => { e.stopPropagation(); addChild(p); }}><Plus size={15} /></button>}
           </span>
         </div>
         {open && shown.map((c) => renderNode(c, depth + 1))}
@@ -126,11 +128,11 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
         <span className="cn-ws-ic">{(BOOT.title || "C")[0]}</span>
         <span className="cn-ws-name">{BOOT.title}</span>
         <button type="button" className="cn-icon-btn" title={t("Close sidebar")} onClick={() => app.setSidebar(false)}><ChevronsLeft size={17} /></button>
-        <button type="button" className="cn-icon-btn" title={t("New page")} onClick={() => addChild(null)}><SquarePen size={16} /></button>
+        {!BOOT.guest && <button type="button" className="cn-icon-btn" title={t("New page")} onClick={() => addChild(null)}><SquarePen size={16} /></button>}
       </div>
       <div className="cn-side-nav">
-        <button type="button" className="cn-side-item" onClick={() => { if (app.mobile) app.setSidebar(false); app.setSearchOpen(true); }}><Search size={16} /> <span>{t("Search")}</span>{!app.mobile && <kbd>Ctrl K</kbd>}</button>
-        <button type="button" className="cn-side-item" onClick={() => { if (app.mobile) app.setSidebar(false); app.setGraphOpen(true); }}><Network size={16} /> <span>{t("Graph view")}</span></button>
+        {caps.search && <button type="button" className="cn-side-item" onClick={() => { if (app.mobile) app.setSidebar(false); app.setSearchOpen(true); }}><Search size={16} /> <span>{t("Search")}</span>{!app.mobile && <kbd>Ctrl K</kbd>}</button>}
+        {caps.graph && <button type="button" className="cn-side-item" onClick={() => { if (app.mobile) app.setSidebar(false); app.setGraphOpen(true); }}><Network size={16} /> <span>{t("Graph view")}</span></button>}
       </div>
       <div className="cn-side-scroll" onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrop(null); }}>
         {favs.length > 0 && (
@@ -147,10 +149,10 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
         )}
         <div className="cn-side-sec">
           <div className="cn-side-label">{t("Pages")}
-            <button type="button" className="cn-icon-btn" title={t("Add a page")} onClick={() => addChild(null)}><Plus size={14} /></button>
+            {!BOOT.guest && <button type="button" className="cn-icon-btn" title={t("Add a page")} onClick={() => addChild(null)}><Plus size={14} /></button>}
           </div>
           {roots.map((p) => renderNode(p, 0))}
-          <button type="button" className="cn-side-item muted" onClick={() => addChild(null)}><Plus size={15} /> <span>{t("Add a page")}</span></button>
+          {!BOOT.guest && <button type="button" className="cn-side-item muted" onClick={() => addChild(null)}><Plus size={15} /> <span>{t("Add a page")}</span></button>}
         </div>
         {mdRoots.map((r) => (
           <div className="cn-side-sec" key={"md" + r.id}>
@@ -160,9 +162,9 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
         ))}
       </div>
       <div className="cn-side-foot">
-        <button type="button" className="cn-side-item" onClick={onTemplates}><LayoutTemplate size={16} /> <span>{t("Templates")}</span></button>
-        <button type="button" className="cn-side-item" onClick={onTrash}><Trash2 size={16} /> <span>{t("Trash")}</span></button>
-        <button type="button" className="cn-side-item" onClick={onSettings}><Settings size={16} /> <span>{t("Settings")}</span></button>
+        {!BOOT.guest && <button type="button" className="cn-side-item" onClick={onTemplates}><LayoutTemplate size={16} /> <span>{t("Templates")}</span></button>}
+        {caps.edit && <button type="button" className="cn-side-item" onClick={onTrash}><Trash2 size={16} /> <span>{t("Trash")}</span></button>}
+        {caps.settings && <button type="button" className="cn-side-item" onClick={onSettings}><Settings size={16} /> <span>{t("Settings")}</span></button>}
       </div>
       {menu && <PageMenu page={menu.p} anchor={menu.el} onClose={() => setMenu(null)} />}
     </aside>

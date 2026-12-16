@@ -203,7 +203,7 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
   const [chat, setChat] = useState(false);
   useEffect(() => { setAI(null); setChat(false); }, [page.id]);
   // spelling and grammar (LanguageTool on the server, no AI): one side panel at a time, chat or checker
-  const gram = useGrammar(editor, host, !!BOOT.grammar && editable && !page.readonly && !page.in_trash);
+  const gram = useGrammar(editor, host, !!BOOT.grammar && !BOOT.guest && editable && !page.readonly && !page.in_trash);
   const gramRef = useRef(gram);
   gramRef.current = gram;
   const [gramMenu, setGramMenu] = useState<{ issue: GIssue; at: DOMRect } | null>(null);

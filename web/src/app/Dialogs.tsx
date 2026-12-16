@@ -7,6 +7,8 @@ import { MenuItem, Modal } from "../ui/Popover";
 import { setThemePref, themePref } from "./theme";
 import { renderTex } from "../editor/schema";
 import { blocksPreview as preview } from "./preview";
+import { guestCaps } from "./guest";
+const caps = guestCaps(BOOT);
 
 // ------------------------------------------------------------------ move
 export function MoveDialog({ page, onClose }: { page: Summary; onClose: () => void }) {
@@ -129,16 +131,16 @@ export function TrashPanel({ onClose }: { onClose: () => void }) {
               {p.path?.length > 0 && <small>{p.path.map((x: any) => x.title || t("Untitled")).join(" / ")}</small>}
             </span>
             <button type="button" className="cn-icon-btn" title={t("Restore")} onClick={async () => { await api.post(`/api/pages/${p.id}/restore`); load(); app.refresh(); }}><RotateCcw size={15} /></button>
-            <button type="button" className="cn-icon-btn" title={t("Delete forever")} onClick={async () => {
+            {!BOOT.guest && <button type="button" className="cn-icon-btn" title={t("Delete forever")} onClick={async () => {
               if (!confirm(`${t("Delete forever")} : ${p.title || t("Untitled")} ?`)) return;
               await api.del(`/api/pages/${p.id}?forever=1`); load();
-            }}><Trash2 size={15} /></button>
+            }}><Trash2 size={15} /></button>}
           </div>
         ))}
       </div>
       <div className="cn-trash-foot">
         <span className="cn-muted">{t("Pages in the trash are deleted after 30 days.")}</span>
-        {!!items?.length && <button type="button" className="cn-btn sm danger" onClick={async () => {
+        {caps.trashEmpty && !!items?.length && <button type="button" className="cn-btn sm danger" onClick={async () => {
           if (!confirm(t("Empty trash") + " ?")) return;
           await api.post("/api/trash/empty"); load();
         }}>{t("Empty trash")}</button>}

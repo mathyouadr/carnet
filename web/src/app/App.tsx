@@ -16,6 +16,11 @@ import { seedWelcome } from "./welcome";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { TabBar } from "./Tabs";
 import { getSpellAuto, setSpellAuto } from "../editor/Grammar";
+import { guestCaps } from "./guest";
+import { GuestName } from "./GuestName";
+
+const IS_GUEST = !!BOOT.guest;
+const CAPS = guestCaps(BOOT);
 
 function useSaveState() {
   const [s, setS] = useState<"saving" | "saved" | "error" | "">("");
@@ -112,7 +117,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
           <span className={`cn-save ${save}`}>{save === "saving" ? t("Saving…") : save === "error" ? t("Offline: changes kept, retrying…") : save === "saved" ? t("Saved") : !app.mobile ? `${t("Edited")} ${relTime(s?.updated_at || page.updated_at)}` : ""}</span>
           {page.readonly ? (
             <span className="cn-ro-badge" title={page.source?.path || ""}><FileText size={14} /> <span>{t("Markdown file · read only")}</span></span>
-          ) : (
+          ) : !CAPS.edit ? null : (
           app.mobile ? (
             <button type="button" className={`cn-mode-toggle ${mode === "edit" ? "on" : ""}`} onClick={() => setMode(mode === "edit" ? "read" : "edit")}>
               {mode === "edit" ? <><Check size={16} /> <span>{t("Done")}</span></> : <><Pencil size={15} /> <span>{t("Modify")}</span></>}
@@ -124,7 +129,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
           </div>
           )
           )}
-          {!page.readonly && !app.mobile && <button type="button" className={`cn-icon-btn ${s?.favorite ? "fav" : ""}`} title={s?.favorite ? t("Remove from favorites") : t("Add to favorites")}
+          {!page.readonly && !app.mobile && CAPS.favorites && <button type="button" className={`cn-icon-btn ${s?.favorite ? "fav" : ""}`} title={s?.favorite ? t("Remove from favorites") : t("Add to favorites")}
             onClick={async () => { try { await api.post(`/api/pages/${page.id}`, { favorite: !s?.favorite }); await app.refresh(); } catch (e) { fail(e); } }}>
             <Star size={17} fill={s?.favorite ? "currentColor" : "none"} />
           </button>}
@@ -140,36 +145,38 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
       )}
       {menu && page && !page.readonly && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={260} placement="bottom-end">
+          {!IS_GUEST && <>
           <MenuLabel>{t("Font")}</MenuLabel>
           <div className="cn-fonts">
             {([["", "Ag", "Default"], ["serif", "Ag", "Serif"], ["mono", "Ag", "Mono"]] as const).map(([k, g, l]) => (
               <button type="button" key={k} className={`f-${k || "default"} ${(opt.font || "") === k ? "on" : ""}`} onClick={() => setOpt({ font: k })}><b>{g}</b><span>{t(l)}</span></button>
             ))}
           </div>
-          {app.mobile && <MenuItem icon={<Star size={15} fill={s?.favorite ? "currentColor" : "none"} />} onClick={async () => { setMenu(null); try { await api.post(`/api/pages/${page.id}`, { favorite: !s?.favorite }); await app.refresh(); } catch (e) { fail(e); } }}>{s?.favorite ? t("Remove from favorites") : t("Add to favorites")}</MenuItem>}
-          <MenuItem icon={<Type size={15} />} right={<input type="checkbox" readOnly checked={!!opt.small_text} />} onClick={() => setOpt({ small_text: !opt.small_text })}>{t("Small text")}</MenuItem>
-          <MenuItem icon={<MoveHorizontal size={15} />} right={<input type="checkbox" readOnly checked={!!opt.full_width} />} onClick={() => setOpt({ full_width: !opt.full_width })}>{t("Full width")}</MenuItem>
-          <MenuItem icon={opt.locked ? <Unlock size={15} /> : <Lock size={15} />} onClick={() => { setOpt({ locked: !opt.locked }); setMode(opt.locked ? "edit" : "read"); setMenu(null); }}>{opt.locked ? t("Unlock page") : t("Lock page")}</MenuItem>
+          </>}
+          {app.mobile && CAPS.favorites && <MenuItem icon={<Star size={15} fill={s?.favorite ? "currentColor" : "none"} />} onClick={async () => { setMenu(null); try { await api.post(`/api/pages/${page.id}`, { favorite: !s?.favorite }); await app.refresh(); } catch (e) { fail(e); } }}>{s?.favorite ? t("Remove from favorites") : t("Add to favorites")}</MenuItem>}
+          {!IS_GUEST && <MenuItem icon={<Type size={15} />} right={<input type="checkbox" readOnly checked={!!opt.small_text} />} onClick={() => setOpt({ small_text: !opt.small_text })}>{t("Small text")}</MenuItem>}
+          {!IS_GUEST && <MenuItem icon={<MoveHorizontal size={15} />} right={<input type="checkbox" readOnly checked={!!opt.full_width} />} onClick={() => setOpt({ full_width: !opt.full_width })}>{t("Full width")}</MenuItem>}
+          {!IS_GUEST && <MenuItem icon={opt.locked ? <Unlock size={15} /> : <Lock size={15} />} onClick={() => { setOpt({ locked: !opt.locked }); setMode(opt.locked ? "edit" : "read"); setMenu(null); }}>{opt.locked ? t("Unlock page") : t("Lock page")}</MenuItem>}
           {BOOT.ai?.enabled && mode === "edit" && (
             <MenuItem icon={<Wand2 size={15} />} onClick={() => { setMenu(null); window.dispatchEvent(new CustomEvent("carnet:layout")); }}>{t("Auto layout")}</MenuItem>
           )}
-          {BOOT.grammar && mode === "edit" && <>
+          {BOOT.grammar && !IS_GUEST && mode === "edit" && <>
             <MenuItem icon={<SpellCheck size={15} />} right={<input type="checkbox" readOnly checked={spellAuto} />} onClick={() => { setSpellAuto(!spellAuto); setSpellAutoState(!spellAuto); }}>{t("Check spelling while typing")}</MenuItem>
             <MenuItem icon={<ListChecks size={15} />} onClick={() => { setMenu(null); window.dispatchEvent(new CustomEvent("carnet:spell-panel")); }}>{t("List of spelling mistakes")}</MenuItem>
           </>}
           <MenuSep />
           <MenuItem icon={<Link2 size={15} />} onClick={() => { navigator.clipboard?.writeText(location.origin + pagePath(page.id)).then(() => app.toast(t("Link copied"))); setMenu(null); }}>{t("Copy link")}</MenuItem>
-          <MenuItem icon={<Copy size={15} />} onClick={async () => { setMenu(null); try { const c = await api.post(`/api/pages/${page.id}/duplicate`); await app.refresh(); app.navigate(c.id); } catch (e) { fail(e); } }}>{t("Duplicate")}</MenuItem>
-          <MenuItem icon={<CornerUpRight size={15} />} onClick={() => { setMove(true); setMenu(null); }}>{t("Move to")}</MenuItem>
-          <MenuItem icon={<LayoutTemplate size={15} />} onClick={async () => { setMenu(null); try { await api.post(`/api/pages/${page.id}`, { is_template: !page.is_template }); await app.refresh(); onRestored(); } catch (e) { fail(e); } }}>
+          {CAPS.edit && <MenuItem icon={<Copy size={15} />} onClick={async () => { setMenu(null); try { const c = await api.post(`/api/pages/${page.id}/duplicate`); await app.refresh(); app.navigate(c.id); } catch (e) { fail(e); } }}>{t("Duplicate")}</MenuItem>}
+          {CAPS.edit && <MenuItem icon={<CornerUpRight size={15} />} onClick={() => { setMove(true); setMenu(null); }}>{t("Move to")}</MenuItem>}
+          {!IS_GUEST && <MenuItem icon={<LayoutTemplate size={15} />} onClick={async () => { setMenu(null); try { await api.post(`/api/pages/${page.id}`, { is_template: !page.is_template }); await app.refresh(); onRestored(); } catch (e) { fail(e); } }}>
             {page.is_template ? t("Stop being a template") : t("Turn into template")}
-          </MenuItem>
-          <MenuItem icon={<History size={15} />} onClick={() => { setHist(true); setMenu(null); }}>{t("Page history")}</MenuItem>
+          </MenuItem>}
+          {CAPS.versions && <MenuItem icon={<History size={15} />} onClick={() => { setHist(true); setMenu(null); }}>{t("Page history")}</MenuItem>}
           <MenuSep />
-          <MenuItem icon={<FileDown size={15} />} onClick={() => { location.href = `${BASE}/api/pages/${page.id}/export.md`; setMenu(null); }}>{t("Export as Markdown")}</MenuItem>
+          {CAPS.importExport && <MenuItem icon={<FileDown size={15} />} onClick={() => { location.href = `${BASE}/api/pages/${page.id}/export.md`; setMenu(null); }}>{t("Export as Markdown")}</MenuItem>}
           <MenuItem icon={<Printer size={15} />} onClick={() => { setMenu(null); setMode("read"); printPage(); }}>{t("Export as PDF")}</MenuItem>
-          <MenuSep />
-          <MenuItem danger icon={<Trash2 size={15} />} onClick={() => { app.trashPage(page.id); setMenu(null); }}>{t("Move to trash")}</MenuItem>
+          {CAPS.edit && <MenuSep />}
+          {CAPS.edit && <MenuItem danger icon={<Trash2 size={15} />} onClick={() => { app.trashPage(page.id); setMenu(null); }}>{t("Move to trash")}</MenuItem>}
         </Popover>
       )}
       {hist && page && <HistoryModal pageId={page.id} onClose={() => setHist(false)} onRestored={onRestored} />}
@@ -191,15 +198,15 @@ function Peek() {
           <button type="button" className="cn-icon-btn" onClick={() => app.setPeek(null)} title={t("Close")}><X size={18} /></button>
           <button type="button" className="cn-icon-btn" onClick={() => app.navigate(app.peek)} title={t("Open in full page")}><Maximize2 size={16} /></button>
           <span className="grow" />
-          <div className="cn-mode">
+          {CAPS.edit && <div className="cn-mode">
             <button type="button" className={mode === "edit" ? "on" : ""} onClick={() => setMode("edit")}><Pencil size={14} /> <span>{t("Edit")}</span></button>
             <button type="button" className={mode === "read" ? "on" : ""} onClick={() => setMode("read")}><BookOpen size={14} /> <span>{t("Read")}</span></button>
-          </div>
-          {p && <button type="button" className="cn-icon-btn" title={t("Move to trash")} onClick={async () => { const parent = p.parent_id; await app.trashPage(p.id); app.setPeek(null); window.dispatchEvent(new CustomEvent("carnet:changed", { detail: { id: parent } })); }}><Trash2 size={16} /></button>}
+          </div>}
+          {p && CAPS.edit && <button type="button" className="cn-icon-btn" title={t("Move to trash")} onClick={async () => { const parent = p.parent_id; await app.trashPage(p.id); app.setPeek(null); window.dispatchEvent(new CustomEvent("carnet:changed", { detail: { id: parent } })); }}><Trash2 size={16} /></button>}
         </div>
         <div id="cn-tb-peek" className="cn-tb-slot" />
         <div className="cn-peek-body">
-          <PageView key={app.peek} pageId={app.peek} editable={mode === "edit" && !app.offline} peek />
+          <PageView key={app.peek} pageId={app.peek} editable={mode === "edit" && !app.offline && CAPS.edit} peek />
         </div>
       </aside>
     </>
@@ -238,11 +245,12 @@ function Main() {
   const pid = app.pageId;
   const modeFor = useModeFor(page ? { id: page.id, locked: !!page.options?.locked } : null, app.mobile);
   // offline: read-only everywhere (the chosen mode comes back with the network)
-  const mode = app.offline ? "read" : modeFor.mode;
-  const setMode = (m: "edit" | "read") => { if (app.offline && m === "edit") app.toast(t("Offline: reading only")); else modeFor.set(m); };
+  const mode = app.offline || (IS_GUEST && !CAPS.edit) ? "read" : modeFor.mode;
+  const setMode = (m: "edit" | "read") => { if (IS_GUEST && !CAPS.edit) return; if (app.offline && m === "edit") app.toast(t("Offline: reading only")); else modeFor.set(m); };
 
   // home: last page, else the first one, else a welcome page
   useEffect(() => {
+    if (IS_GUEST) { if (!pid && BOOT.guest) app.navigate(BOOT.guest.root, { replace: true }); return; }   // a share: the shared page is home
     if (pid || !app.tree.length && !(window as any).__carnetLoaded) return;
     const last = localStorage.getItem("carnet:last");
     const first = app.children(null).find((p) => !p.is_template);
@@ -252,7 +260,7 @@ function Main() {
   useEffect(() => {
     api.get("/api/bootstrap").then(async (b) => {
       (window as any).__carnetLoaded = true;
-      if (!b.tree.length && !localStorage.getItem("carnet:seeded")) {
+      if (!IS_GUEST && !b.tree.length && !localStorage.getItem("carnet:seeded")) {
         localStorage.setItem("carnet:seeded", "1");
         const id = await seedWelcome();
         await app.refresh();
@@ -278,9 +286,9 @@ function Main() {
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); app.setSearchOpen(true); }
-      else if (mod && e.key.toLowerCase() === "p" && !e.shiftKey) { e.preventDefault(); app.setSearchOpen(true); }
-      else if (mod && e.altKey && e.key.toLowerCase() === "n") { e.preventDefault(); app.createPage({ title: "" }); }
+      if (mod && CAPS.search && e.key.toLowerCase() === "k") { e.preventDefault(); app.setSearchOpen(true); }
+      else if (mod && CAPS.search && e.key.toLowerCase() === "p" && !e.shiftKey) { e.preventDefault(); app.setSearchOpen(true); }
+      else if (mod && CAPS.edit && e.altKey && e.key.toLowerCase() === "n") { e.preventDefault(); app.createPage({ title: "" }); }
       else if (mod && e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); setMode(mode === "edit" ? "read" : "edit"); }
       else if (mod && e.key === "\\") { e.preventDefault(); app.setSidebar(!app.sidebar); }
     };
@@ -299,18 +307,19 @@ function Main() {
         <div id="cn-tb-main" className="cn-tb-slot" />
         <div className="cn-scroll">
           {pid ? <PageView key={pid} pageId={pid} editable={mode === "edit" && !page?.in_trash && !page?.readonly} /> : <div className="cn-page-loading" />}
-          {page?.in_trash && (
+          {page?.in_trash && CAPS.edit && (
             <div className="cn-trash-banner">{t("This page is in the trash.")}
               <button type="button" className="cn-btn sm" onClick={async () => { try { await api.post(`/api/pages/${page.id}/restore`); await app.refresh(); setReload((x) => x + 1); } catch (e) { app.toast(String((e as any)?.message || e)); } }}>{t("Restore")}</button>
             </div>
           )}
         </div>
       </main>
-      {app.mobile && page && !page.readonly && !page.in_trash && mode === "read" && !app.peek && !app.sidebar && !app.offline && (
+      {app.mobile && CAPS.edit && page && !page.readonly && !page.in_trash && mode === "read" && !app.peek && !app.sidebar && !app.offline && (
         <button type="button" className="cn-edit-fab" aria-label={t("Modify")} title={t("Modify")} onClick={() => setMode("edit")}><Pencil size={22} /></button>
       )}
       <Peek />
       <Toasts />
+      {IS_GUEST && BOOT.guest && <GuestName kind={BOOT.guest.kind} />}
       {app.graphOpen && <GraphView onClose={() => app.setGraphOpen(false)} />}
       {app.searchOpen && <SearchPalette onClose={() => app.setSearchOpen(false)} />}
       {trash && <Popover anchor={trash} onClose={() => setTrash(null)} width={380} placement="right-start"><TrashPanel onClose={() => setTrash(null)} /></Popover>}

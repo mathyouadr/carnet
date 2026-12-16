@@ -5,6 +5,10 @@ import { pagePath, useApp } from "./store";
 import { t } from "../i18n";
 import { MenuItem, MenuSep, Popover } from "../ui/Popover";
 import { MoveDialog } from "./Dialogs";
+import { guestCaps } from "./guest";
+import { BOOT } from "../api";
+
+const caps = guestCaps(BOOT);
 
 export type MenuAnchor = HTMLElement | DOMRect;
 
@@ -18,14 +22,14 @@ export function PageMenu({ page, anchor, onClose }: { page: Summary; anchor: Men
     <Popover anchor={anchor} onClose={onClose} width={240}>
       {app.pageId !== page.id && <MenuItem icon={<ExternalLink size={15} />} onClick={() => { app.navigate(page.id); onClose(); }}>{t("Open")}</MenuItem>}
       {!app.mobile && <MenuItem icon={<PanelTop size={15} />} onClick={() => { app.openTab(page.id); onClose(); }}>{t("Open in new tab")}</MenuItem>}
-      {page.readonly ? (
+      {page.readonly || !caps.edit ? (
         <MenuItem icon={<Link2 size={15} />} onClick={() => { link(); onClose(); }}>{t("Copy link")}</MenuItem>
       ) : <>
-        <MenuItem icon={page.favorite ? <StarOff size={15} /> : <Star size={15} />} onClick={async () => {
+        {caps.favorites && <MenuItem icon={page.favorite ? <StarOff size={15} /> : <Star size={15} />} onClick={async () => {
           onClose();
           try { await api.post(`/api/pages/${page.id}`, { favorite: !page.favorite }); await app.refresh(); }
           catch (e: any) { app.toast(String(e?.message || e)); }
-        }}>{page.favorite ? t("Remove from favorites") : t("Add to favorites")}</MenuItem>
+        }}>{page.favorite ? t("Remove from favorites") : t("Add to favorites")}</MenuItem>}
         <MenuItem icon={<Link2 size={15} />} onClick={() => { link(); onClose(); }}>{t("Copy link")}</MenuItem>
         <MenuItem icon={<Copy size={15} />} onClick={async () => {
           onClose();

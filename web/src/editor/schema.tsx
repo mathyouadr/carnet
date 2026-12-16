@@ -7,7 +7,7 @@ import { codeBlockOptions } from "@blocknote/code-block";
 import katex from "katex";
 import { useApp } from "../app/store";
 import { t } from "../i18n";
-import { fileUrl } from "../api";
+import { fileUrl, BOOT } from "../api";
 import { safeEmbed } from "../safe";
 import { Popover } from "../ui/Popover";
 import { EmojiPicker } from "../ui/Pickers";
@@ -141,12 +141,12 @@ export const PageLinkBlock = createReactBlockSpec(
       const { byId, open } = useApp();
       const p = byId.get(block.props.pageId as string);
       return (
-        <div className="cn-pagelink" contentEditable={false} onClick={(e) => p && open(p.id, e)}
+        <div className={`cn-pagelink ${BOOT.guest && !p ? "cn-out-of-scope" : ""}`} contentEditable={false} onClick={(e) => p && open(p.id, e)}
           onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
-          onAuxClick={(e) => { if (p && e.button === 1) { e.preventDefault(); open(p.id, e); } }} role="link">
+          onAuxClick={(e) => { if (p && e.button === 1) { e.preventDefault(); open(p.id, e); } }} role={p ? "link" : undefined}>
           <span className="ic">{p?.icon || (p?.kind === "database" ? <Table2 size={18} /> : <FileText size={18} />)}</span>
-          <span className={`tx ${p ? "" : "gone"}`}>{p ? p.title || t("Untitled") : t("Page not found")}</span>
-          <ArrowUpRight size={14} className="arrow" />
+          <span className={`tx ${p ? "" : "gone"}`}>{p ? p.title || t("Untitled") : t(BOOT.guest ? "Not shared" : "Page not found")}</span>
+          {p && <ArrowUpRight size={14} className="arrow" />}
         </div>
       );
     },
@@ -251,12 +251,12 @@ export const PageMention = createReactInlineContentSpec(
       const { byId, open } = useApp();
       const p = byId.get(inlineContent.props.pageId as string);
       return (
-        <a className={`cn-mention ${p ? "" : "gone"}`} href={p ? `p/${p.id}` : undefined}
+        <a className={`cn-mention ${p ? "" : BOOT.guest ? "cn-out-of-scope" : "gone"}`} href={p ? `p/${p.id}` : undefined}
           onClick={(e) => { e.preventDefault(); if (p) open(p.id, e); }}
           onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }}
           onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); if (p) open(p.id, e); } }}>
           <span className="ic">{p?.icon || <FileText size={13} />}</span>
-          <span className="tx">{p ? p.title || t("Untitled") : inlineContent.props.title || t("Page not found")}</span>
+          <span className="tx">{p ? p.title || t("Untitled") : inlineContent.props.title || t(BOOT.guest ? "Not shared" : "Page not found")}</span>
         </a>
       );
     },

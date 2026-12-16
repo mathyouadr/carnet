@@ -12,6 +12,11 @@ export function myName(): string {
   return t("You");
 }
 
+/** True when a name was stored in this browser (the guest name prompt is skipped then). */
+export function hasMyName(): boolean {
+  try { return !!localStorage.getItem(KEY)?.trim(); } catch { return false; }
+}
+
 /** Stores the name for this browser. An empty name removes it (back to the default). */
 export function setMyName(n: string): void {
   try {
