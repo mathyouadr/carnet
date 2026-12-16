@@ -687,5 +687,71 @@ class FixRound2Tests(ShareCase):
         self.assertEqual(self.store.page(rdb)["views"][0]["filters"], [hidden])
 
 
+class FixRound4Tests(ShareCase):
+    """Review fix round 4: guest prop keys are canonical ids before any protection runs; guest views are normalised."""
+
+    def rel_db(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": ""}]}})["id"]
+        row = self.store.create({"title": "row", "parent_id": rdb,
+                                 "props": {"rel1": [self.outside, self.child]}})["id"]
+        return rdb, row
+
+    def test_R4_alias_key_clears_only_the_in_tree_value(self):
+        _, row = self.rel_db()
+        st, _, body = self.edit("POST", f"/api/pages/{row}", {"props": {"LINK": []}})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.store.page(row)["props"], {"rel1": [self.outside]})
+
+    def test_R4_duplicate_keys_for_one_property_are_refused(self):
+        _, row = self.rel_db()
+        st, _, body = self.edit("POST", f"/api/pages/{row}", {"props": {"rel1": [], "Link": [self.child]}})
+        self.assertEqual(st, 400, body)
+        self.assertEqual(self.store.page(row)["props"], {"rel1": [self.outside, self.child]})
+
+    def test_R4_unknown_prop_keys_are_dropped(self):
+        rdb, row = self.rel_db()
+        st, _, body = self.edit("POST", f"/api/pages/{row}", {"props": {"LINK": [], "ghost": "x"}})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.store.page(row)["props"], {"rel1": [self.outside]})
+
+    def test_R4_non_object_props_are_400(self):
+        _, row = self.rel_db()
+        self.assertEqual(self.edit("POST", f"/api/pages/{row}", {"props": ["rel1"]})[0], 400)
+
+    def test_R4_views_with_junk_filters_are_normalised_on_read(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": []}})["id"]
+        title_f = {"prop": "__title", "op": "contains", "value": "x"}
+        self.store.update(rdb, {"views": [{"id": "v1", "name": "T", "type": "table", "filters": [title_f]}]})
+        with self.store.tx():
+            self.store.x("UPDATE pages SET views=? WHERE id=?", (json.dumps([
+                {"id": "v1", "name": "T", "type": "table", "filters": [self.outside, title_f, 7]},
+                {"id": "v2", "name": "U", "type": "table", "filters": "junk"},
+                "not a view"]), rdb))
+        st, _, body = self.edit("GET", f"/api/pages/{rdb}")
+        self.assertEqual(st, 200)
+        self.assertNotIn(self.outside, body.decode())
+        views = json.loads(body)["views"]
+        self.assertEqual(views, [{"id": "v1", "name": "T", "type": "table", "filters": [title_f]},
+                                 {"id": "v2", "name": "U", "type": "table", "filters": []}])
+
+    def test_R4_guest_views_with_junk_filters_are_not_stored(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": []}})["id"]
+        title_f = {"prop": "__title", "op": "contains", "value": "x"}
+        st, _, body = self.edit("POST", f"/api/pages/{rdb}", {"views": [
+            {"id": "v1", "name": "T", "type": "table", "filters": [self.outside, title_f, 7]},
+            {"id": "v2", "name": "U", "type": "table", "filters": "junk"},
+            "not a view"]})
+        self.assertEqual(st, 200, body)
+        self.assertNotIn(self.outside, json.dumps(self.store.page(rdb)["views"]))
+        stored = [v for v in self.store.page(rdb)["views"]]
+        self.assertEqual([v["id"] for v in stored], ["v1", "v2"])
+        self.assertEqual(stored[0]["filters"], [title_f])
+        self.assertEqual(stored[1]["filters"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

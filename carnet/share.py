@@ -418,10 +418,35 @@ class ShareAPI:
             out[k] = v
         return out
 
+    def _canon_props(self, props, db_id):
+        """Guest prop keys become canonical property ids once, at the start of the write path, with the store's own
+        rule (Store._clean_props): an id, or a name case-insensitively. Unknown keys are dropped; two keys naming the
+        same property are refused. Outside or non-database parents are left to the caller."""
+        if not isinstance(props, dict):
+            raise Refuse(400, "props must be an object")
+        if not db_id:
+            return props
+        db = self.s.q1("SELECT * FROM pages WHERE id=? AND kind='database'", (db_id,))
+        if db is None:
+            return props
+        defs = self.s.schema_of(db).get("properties", [])
+        types = {p["id"]: p for p in defs}
+        by_name = {p["name"].lower(): p for p in defs}
+        out = {}
+        for k, v in props.items():
+            p = types.get(k) or by_name.get(str(k).lower())
+            if not p:
+                continue
+            if p["id"] in out:
+                raise Refuse(400, "two keys name the same property")
+            out[p["id"]] = v
+        return out
+
     def _keep_hidden_relations(self, props, row, schema, ids) -> dict:
         """A guest's props replace the stored relation values they send: the values pointing outside the tree (hidden
         from the guest) are carried over, the in-tree ones are the guest's to set, an empty list clears them. A
-        relation the guest didn't send is left alone (the store merges it from the stored row)."""
+        relation the guest didn't send is left alone (the store merges it from the stored row). Keys are canonical
+        ids (see _canon_props)."""
         stored = _loads(row["props"], {})
         stored = stored if isinstance(stored, dict) else {}
         out = dict(props)
@@ -429,10 +454,9 @@ class ShareAPI:
             if p.get("type") != "relation":
                 continue
             k = p["id"]
-            sent = next((x for x in (k, p.get("name"), str(p.get("name", "")).lower()) if x in out), None)
-            if sent is None:
+            if k not in out:
                 continue
-            val = out.pop(sent)
+            val = out.pop(k)
             cur = val if isinstance(val, list) else []
             old = stored.get(k) if isinstance(stored.get(k), list) else []
             out[k] = [x for x in cur if x in ids] + [x for x in old if x not in ids and x not in cur]
@@ -466,11 +490,12 @@ class ShareAPI:
         """A database's views as a guest sees them: filters on values that name outside pages are dropped."""
         out = []
         for v in views if isinstance(views, list) else []:
-            if not isinstance(v, dict):
+            if not isinstance(v, dict):                    # not a view: dropped
                 continue
-            if isinstance(v.get("filters"), list):
-                v = {**v, "filters": [f for f in v["filters"]
-                                      if not (isinstance(f, dict) and self._outside_refs(f.get("value"), ids))]}
+            if "filters" in v:                             # not a list: no filters; entries not dicts: dropped
+                filters = v["filters"] if isinstance(v["filters"], list) else []
+                v = {**v, "filters": [f for f in filters
+                                      if isinstance(f, dict) and not self._outside_refs(f.get("value"), ids)]}
             out.append(v)
         return out
 
@@ -495,7 +520,7 @@ class ShareAPI:
             body["content"] = clean_blocks(body["content"])
             self._fill_outside_titles(body["content"])
         if "props" in body:
-            body["props"] = self._safe_props(body["props"], db_id)
+            body["props"] = self._safe_props(self._canon_props(body["props"], db_id), db_id)
         return body
 
     def _write(self, method: str, path: str, body: dict) -> tuple[int, object]:
@@ -586,7 +611,9 @@ class ShareAPI:
         row = self.s._row(pid)
         parent = row["parent_id"]
         ids = self.ids()
-        body = self._clean_write({k: b[k] for k in UPDATE_KEYS if k in b}, parent)
+        keys = [k for k in UPDATE_KEYS if k in b and not (k == "props" and parent and parent not in ids)]
+        # a row whose database is outside the tree: its values stay hidden, so its props are not read at all
+        body = self._clean_write({k: b[k] for k in keys}, parent)
         if "schema" in body:
             body["schema"] = self._keep_hidden_targets(body["schema"], self.s.schema_of(row), ids)
         if "views" in body:
@@ -596,12 +623,9 @@ class ShareAPI:
             else:
                 body["views"] = views
         if "props" in body:
-            if parent and parent not in ids:             # a row whose database is outside: its values stay hidden
-                body.pop("props")
-            else:
-                db = self.s.q1("SELECT * FROM pages WHERE id=? AND kind='database'", (parent,)) if parent else None
-                if db is not None:
-                    body["props"] = self._keep_hidden_relations(body["props"], row, self.s.schema_of(db), ids)
+            db = self.s.q1("SELECT * FROM pages WHERE id=? AND kind='database'", (parent,)) if parent else None
+            if db is not None:
+                body["props"] = self._keep_hidden_relations(body["props"], row, self.s.schema_of(db), ids)
         return self._write("POST", f"/api/pages/{pid}", body)
 
     def move_page(self, q, b, pid):
