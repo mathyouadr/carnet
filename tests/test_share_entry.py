@@ -324,6 +324,15 @@ class TokenAndLimitTests(ShareCase):
         self.store.revoke_share(self.read_share["id"])
         self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 404)
 
+    def test_a_revoked_link_reloaded_many_times_never_locks_the_school_out(self):
+        self.app.c.share_trusted_proxy = "127.0.0.1"
+        self.store.revoke_share(self.read_share["id"])
+        school = {"X-Forwarded-For": "198.51.100.9"}
+        for _ in range(25):
+            self.assertEqual(self.sreq("GET", f"/s/{self.read_tok}/api/bootstrap", headers=school)[0], 404)
+        _, edit_tok = self.store.create_share(self.root, "edit")
+        self.assertEqual(self.sreq("GET", f"/s/{edit_tok}/api/bootstrap", headers=school)[0], 200)
+
     def test_bad_tokens_lock_out_the_ip_only(self):
         self.app.c.share_trusted_proxy = "127.0.0.1"
         bogus = "A" * 22
@@ -371,9 +380,9 @@ class LimiterUnitTests(unittest.TestCase):
         from carnet.share import RateLimiter
         now = [0.0]
         rl = RateLimiter(clock=lambda: now[0])
-        self.assertEqual(sum(rl.allow("1.2.3.4") for _ in range(100)), 60)
+        self.assertEqual(sum(rl.allow("1.2.3.4") for _ in range(500)), 400)
         now[0] += 1.0
-        self.assertEqual(sum(rl.allow("1.2.3.4") for _ in range(100)), 20)
+        self.assertEqual(sum(rl.allow("1.2.3.4") for _ in range(500)), 60)
         self.assertTrue(rl.allow("5.6.7.8"))
 
     def test_lockout_after_ten_bad_tokens_for_15_minutes(self):
@@ -394,12 +403,12 @@ class LimiterUnitTests(unittest.TestCase):
     def test_sse_streams_capped_per_ip_and_per_page(self):
         from carnet.share import RateLimiter
         rl = RateLimiter()
-        for i in range(10):
+        for i in range(40):                       # a whole class behind one school address
             self.assertTrue(rl.open_stream("ip", f"p{i}"))
         self.assertFalse(rl.open_stream("ip", "p99"))
         rl.close_stream("ip", "p0")
         self.assertTrue(rl.open_stream("ip", "p99"))
-        for i in range(30):
+        for i in range(60):
             self.assertTrue(rl.open_stream(f"x{i}", "same"))
         self.assertFalse(rl.open_stream("fresh", "same"))
 

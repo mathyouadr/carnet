@@ -600,6 +600,10 @@ class Store:
             return None
         return self._share_out(r)
 
+    def share_token_known(self, token: str) -> bool:
+        """True for a token that was issued, even if revoked since (a stale link, not a guess)."""
+        return bool(token) and self.q1("SELECT 1 FROM shares WHERE token_hash=?", (_hash_token(token),)) is not None
+
     def touch_share(self, share_id: str) -> None:
         """Record a visit; writes at most once a minute per share."""
         cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"

@@ -75,10 +75,10 @@ class RateLimiter:
     BAD_TOKENS = 10          # unknown tokens within BAD_WINDOW seconds before the lockout
     BAD_WINDOW = 600
     LOCK_FOR = 900
-    SSE_PER_IP = 10
-    SSE_PER_PAGE = 30
+    SSE_PER_IP = 40          # a whole class can sit behind one school address
+    SSE_PER_PAGE = 60
 
-    def __init__(self, rate: float = 20.0, burst: int = 60, clock=time.monotonic):
+    def __init__(self, rate: float = 60.0, burst: int = 400, clock=time.monotonic):
         self.rate, self.burst, self.clock = rate, burst, clock
         self._lock = threading.Lock()
         self._buckets: dict[str, list[float]] = {}      # ip -> [tokens, last seen]
@@ -753,7 +753,8 @@ class ShareHandler(srv.Handler):
             return self.json(429, {"error": "too many attempts"}, headers={"Retry-After": "900"})
         share = self.app.store.share_by_token(m.group(1))
         if share is None:
-            self.limits.bad_token(ip)
+            if not self.app.store.share_token_known(m.group(1)):   # a revoked link is not a guess
+                self.limits.bad_token(ip)
             return self.json(404, {"error": "not found"})
         if self.touches.due(share["id"]):              # the store hears about a share once a minute at most
             self.app.store.touch_share(share["id"])
