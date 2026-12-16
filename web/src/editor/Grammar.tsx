@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BookPlus, Check, EyeOff, RotateCw, SpellCheck, X } from "lucide-react";
 import { api } from "../api";
 import { t } from "../i18n";
-import { MenuItem, MenuSep, Popover } from "../ui/Popover";
+import { MenuSep, Popover } from "../ui/Popover";
 import { context, filterDict, isSpelling, joinSegments, locate, PLACEHOLDER, relocate } from "./grammar";
 import type { Issue } from "./grammar";
 
@@ -295,17 +295,21 @@ export function GrammarPanel({ g, readText }: { g: Grammar; readText: (i: GIssue
 
 // ---- right-click on an underlined word ------------------------------------------------------------------
 export function GrammarMenu({ g, issue, at, onClose }: { g: Grammar; issue: GIssue; at: DOMRect; onClose: () => void }) {
+  // Laid out like the browser's own spelling menu: an italic prompt, the suggestions in bold, then the options.
   const run = (fn: () => void) => () => { onClose(); fn(); };
+  const spell = isSpelling(issue);
+  const fixes = issue.replacements.slice(0, 5);
+  const head = !fixes.length ? t("No suggestion") : spell ? t("Try this spelling:") : issue.message;
   return (
-    <Popover anchor={at} onClose={onClose} width={260}>
-      <div className="cn-gram-menu-msg">{issue.message}</div>
-      {issue.replacements.slice(0, 5).map((r) => (
-        <MenuItem key={r} icon={<Check size={15} />} onClick={run(() => g.apply(issue, r))}><b>{r || t("(delete)")}</b></MenuItem>
+    <Popover anchor={at} onClose={onClose} width={300} className="cn-spellmenu">
+      <div className="cn-spell-head">{head}</div>
+      {fixes.map((r) => (
+        <button key={r} type="button" className="cn-spell-fix" onClick={run(() => g.apply(issue, r))}>{r || t("(delete)")}</button>
       ))}
       <MenuSep />
-      <MenuItem icon={<EyeOff size={15} />} onClick={run(() => g.ignore(issue))}>{t("Ignore")}</MenuItem>
-      {isSpelling(issue) && <MenuItem icon={<BookPlus size={15} />} onClick={run(() => g.learn(issue))}>{t("Add to dictionary")}</MenuItem>}
-      <MenuItem icon={<SpellCheck size={15} />} onClick={run(() => g.check())}>{t("Check the whole page")}</MenuItem>
+      {spell && <button type="button" className="cn-spell-opt" onClick={run(() => g.learn(issue))}>{t("Add to dictionary")}</button>}
+      <button type="button" className="cn-spell-opt" onClick={run(() => g.ignore(issue))}>{t("Ignore")}</button>
+      <button type="button" className="cn-spell-opt" onClick={run(() => g.check())}>{t("Check the whole page")}</button>
     </Popover>
   );
 }
