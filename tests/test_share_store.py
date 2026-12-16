@@ -156,5 +156,24 @@ class ShareConfigTest(unittest.TestCase):
             self.assertEqual(c.share_quota_mb, 100)
 
 
+class DuplicateSkipsTrashedTest(unittest.TestCase):
+    """M4: a copy of a page does not revive trashed descendants (their subtrees are skipped too)."""
+
+    def test_trashed_child_and_its_subtree_are_not_copied(self):
+        s = Store(":memory:")
+        try:
+            a = s.create({"title": "A"})["id"]
+            b = s.create({"title": "B", "parent_id": a})["id"]
+            s.create({"title": "C", "parent_id": b})
+            x = s.create({"title": "X", "parent_id": a})["id"]
+            s.create({"title": "Y", "parent_id": x})
+            s.trash(x)
+            s.duplicate(a)
+            counts = {r["title"]: r["n"] for r in s.q("SELECT title, COUNT(*) AS n FROM pages GROUP BY title")}
+            self.assertEqual(counts, {"A": 2, "B": 2, "C": 2, "X": 1, "Y": 1})
+        finally:
+            s.close()
+
+
 if __name__ == "__main__":
     unittest.main()

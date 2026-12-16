@@ -1170,8 +1170,9 @@ def make_server(config: Config, port: int = 0):
 def make_share_server(config: Config, app: App, port: int = 0):
     """The share listener: its own handler class (an allowlist, see share.py), bound to CARNET_SHARE_HOST.
     Tests run it next to make_server, on the same App. Returns the httpd (not started)."""
-    from .share import RateLimiter, ShareHandler
-    handler = type("BoundShareHandler", (ShareHandler,), {"app": app, "limits": RateLimiter()})
+    from .share import RateLimiter, ShareHandler, TouchThrottle, UploadQuota
+    handler = type("BoundShareHandler", (ShareHandler,), {
+        "app": app, "limits": RateLimiter(), "quota": UploadQuota(), "touches": TouchThrottle()})
     httpd = ThreadingHTTPServer((config.share_host, port), handler)
     httpd.daemon_threads = True
     return httpd

@@ -529,11 +529,14 @@ class Store:
             out.append(d)
         return out
 
-    def descendants(self, pid) -> list[str]:
+    def descendants(self, pid, live: bool = False) -> list[str]:
+        """Every page under ``pid``. ``live``: skip trashed pages and what is under them."""
         out, todo = [], [pid]
         while todo:
             cur = todo.pop()
-            for c in self.q("SELECT id FROM pages WHERE parent_id=?", (cur,)):
+            for c in self.q("SELECT id, trashed_at FROM pages WHERE parent_id=?", (cur,)):
+                if live and c["trashed_at"]:
+                    continue
                 if c["id"] not in out and c["id"] != pid:
                     out.append(c["id"])
                     todo.append(c["id"])
@@ -714,7 +717,7 @@ class Store:
     def duplicate(self, pid, parent_id="__same__", as_template=None, title=None) -> dict:
         """Deep copy of a page and everything under it. Links inside the copied subtree follow the copy."""
         r = self._row(pid)
-        ids = [pid] + self.descendants(pid)
+        ids = [pid] + self.descendants(pid, live=True)     # trashed pages are not revived by a copy
         mapping = {i: new_id() for i in ids}
         target_parent = r["parent_id"] if parent_id == "__same__" else (parent_id or None)
         if target_parent is not None:

@@ -414,5 +414,118 @@ class LimiterUnitTests(unittest.TestCase):
         self.assertLessEqual(len(rl._bad), RateLimiter.MAX_KEYS)
 
 
+class FixRound1Tests(ShareCase):
+    """Review fix round 1: leaks (I1-I3), reservations (I4), limits (M1, M3, M8)."""
+
+    def setUp(self):
+        super().setUp()
+        self.app.c.ai_name = "SecretAI"
+        self.app.c.ai_model = "secret-model-x"
+        self.app.c.base_path = "/owner-base-zz"
+
+    def test_I1_bootstrap_and_boot_leak_no_ai_config_or_owner_base(self):
+        st, _, body = self.read("GET", "/api/bootstrap")
+        text = body.decode()
+        info = json.loads(body)["info"]
+        self.assertEqual(st, 200)
+        self.assertEqual(info["ai"], {"enabled": False})
+        self.assertEqual(set(info) - {"guest"}, {"version", "title", "lang", "theme", "max_upload_mb",
+                                                 "grammar", "offline", "ai"})
+        for absent in ("SecretAI", "secret-model-x", "owner-base-zz"):
+            self.assertNotIn(absent, text)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "index.html").write_text(INDEX, encoding="utf-8")
+            with mock.patch("carnet.server.STATIC", Path(d)):
+                _, _, html_body = self.sreq("GET", f"/s/{self.read_tok}/")
+        html_text = html_body.decode()
+        for absent in ("models", "SecretAI", "secret-model-x", "owner-base-zz"):
+            self.assertNotIn(absent, html_text)
+        self.assertIn(f'"base": "/s/{self.read_tok}"', html_text)
+
+    def test_I2_row_of_outside_database_hides_schema_names_options_and_ids(self):
+        db = self.store.create({"title": "Payroll", "kind": "database", "parent_id": self.top, "schema": {
+            "title_name": "Name", "properties": [
+                {"id": "sec1", "name": "SecretProp", "type": "select",
+                 "options": [{"id": "o1", "name": "SecretOpt", "color": "red"}]}]}})["id"]
+        row = self.store.create({"title": "shared row", "parent_id": db, "props": {"sec1": ["o1"]}})["id"]
+        _, tok = self.store.create_share(row, "read")
+        st, _, body = self.sreq("GET", f"/s/{tok}/api/pages/{row}")
+        text = body.decode()
+        self.assertEqual(st, 200)
+        for absent in ("SecretProp", "SecretOpt", "Payroll", db):
+            self.assertNotIn(absent, text)
+        page = json.loads(body)
+        self.assertEqual(page["database"]["schema"], {"title_name": "", "properties": []})
+        self.assertNotIn("props", page)
+
+    def test_I3_titled_mention_of_outside_page_is_blanked_wherever_it_sits(self):
+        self.store.update(self.child, {"content": [
+            {"id": "p1", "type": "paragraph", "props": {}, "content": [
+                {"type": "pageMention", "props": {"pageId": self.outside, "title": "TopSecretTitle"}}],
+             "children": [
+                {"id": "p2", "type": "paragraph", "props": {}, "children": [], "content": [
+                    {"type": "pageMention", "props": {"pageId": self.grand, "title": "InTreeTitle"}}]}]}]})
+        st, _, body = self.read("GET", f"/api/pages/{self.child}")
+        text = body.decode()
+        self.assertEqual(st, 200)
+        self.assertNotIn("TopSecretTitle", text)
+        self.assertIn(self.outside, text)                  # the node and its pageId stay (greyed in the UI)
+        self.assertIn("InTreeTitle", text)                 # in-tree titles are unchanged
+
+    def test_I4_concurrent_uploads_cannot_overshoot_the_quota(self):
+        self.app.c.share_quota_mb = 1                      # 1 MiB; each upload declares 600 000 bytes
+        results: list[int] = []
+
+        def go():
+            results.append(self.edit("POST", "/api/files", headers={"X-Page-Id": self.child},
+                                     data=b"a" * 600_000)[0])
+        threads = [threading.Thread(target=go) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(results.count(200), 1, results)
+        self.assertLessEqual(self.edit_quota_bytes(), 1024 * 1024)
+
+    def edit_quota_bytes(self):
+        ids = list(self.store.tree_ids(self.root))
+        marks = ",".join("?" * len(ids))
+        return self.store.q1(f"SELECT COALESCE(SUM(size),0) AS n FROM files WHERE page_id IN ({marks})",
+                             tuple(ids))["n"]
+
+    def test_I4_upload_without_content_length_is_411(self):
+        import socket
+        s = socket.create_connection(("127.0.0.1", self.sport), timeout=10)
+        s.sendall((f"POST /s/{self.edit_tok}/api/files HTTP/1.1\r\nHost: x\r\nX-Page-Id: {self.child}\r\n"
+                   "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n").encode())
+        reply = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            reply += chunk
+        s.close()
+        self.assertTrue(reply.startswith(b"HTTP/1.1 411"), reply[:80])
+
+    def test_M1_read_link_is_refused_on_every_write_route_of_the_tree(self):
+        self.assertEqual(self.read("POST", f"/api/pages/{self.child}/move", {"parent_id": self.root})[0], 403)
+        self.assertEqual(self.read("POST", f"/api/pages/{self.child}/duplicate")[0], 403)
+        self.assertEqual(self.read("POST", f"/api/databases/{self.child}/rows", {"title": "x"})[0], 403)
+        self.assertEqual(self.read("POST", "/api/files", headers={"X-Page-Id": self.child}, data=b"x")[0], 403)
+
+    def test_M3_recursion_in_the_api_is_400(self):
+        from carnet.share import ShareAPI
+        with mock.patch.object(ShareAPI, "_route", side_effect=RecursionError):
+            st, _, body = self.edit("GET", f"/api/pages/{self.child}")
+        self.assertEqual(st, 400)
+        self.assertNotIn(b"Traceback", body)
+
+    def test_M8_the_store_hears_about_a_share_at_most_once_a_minute_per_process(self):
+        with mock.patch.object(self.store, "touch_share", wraps=self.store.touch_share) as touch:
+            for _ in range(5):
+                self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.assertEqual(touch.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

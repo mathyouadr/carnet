@@ -26,6 +26,7 @@ from .store import Invalid
 log = logging.getLogger("carnet")
 MB = 1024 * 1024
 MAX_GUEST_JSON = 8 * MB                       # a guest's JSON body (page content included)
+PAGE_REF_TYPES = ("pageMention", "pageLink", "database")   # content nodes that point at a page by props.pageId
 TOKEN_RX = re.compile(r"/s/([A-Za-z0-9_-]{22})(/.*)?")
 TOKEN_IN_LOG = re.compile(r"/s/[A-Za-z0-9_-]{22}")
 PAGE_ROUTE = re.compile(r"/p/[a-z0-9]{4,32}")
@@ -145,6 +146,56 @@ class RateLimiter:
                     table.pop(key, None)
 
 
+class UploadQuota:
+    """Bytes reserved by uploads in flight, per share. An upload reserves its declared Content-Length under one lock,
+    checked against the stored total plus what is already reserved; the reservation is released once the file row
+    exists (and so counts in the stored total) or the upload failed."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._inflight: dict[str, int] = {}
+
+    def reserve(self, share_id: str, size: int, stored, quota: int) -> bool:
+        with self._lock:
+            held = self._inflight.get(share_id, 0)
+            if stored() + held + size > quota:
+                return False
+            self._inflight[share_id] = held + size
+            return True
+
+    def release(self, share_id: str, size: int) -> None:
+        with self._lock:
+            left = self._inflight.get(share_id, 0) - size
+            if left > 0:
+                self._inflight[share_id] = left
+            else:
+                self._inflight.pop(share_id, None)
+
+
+class TouchThrottle:
+    """When each share was last recorded in the store, in memory: the store hears about a share at most once a
+    minute, not on every request. Bounded like the limiter."""
+
+    INTERVAL = 60
+    MAX_KEYS = 10_000
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._last: dict[str, float] = {}
+
+    def due(self, share_id: str) -> bool:
+        with self._lock:
+            now = self.clock()
+            last = self._last.get(share_id)
+            if last is not None and now - last < self.INTERVAL:
+                return False
+            self._last[share_id] = now
+            while len(self._last) > self.MAX_KEYS:
+                del self._last[next(iter(self._last))]
+            return True
+
+
 class ShareAPI:
     """The guest subset of the API, for one request. The routes are the allowlist. Every route starts with
     ``guard``; writes go through the owner's handler (``_api_out``) and their answers are narrowed with ``view``."""
@@ -199,6 +250,8 @@ class ShareAPI:
             return e.status, {"error": e.message}
         except Invalid as e:
             return 400, {"error": str(e)}
+        except RecursionError:                          # content nested too deep for the sanitiser or the walk
+            return 400, {"error": "invalid request (nested too deeply)"}
         except (ValueError, TypeError, KeyError) as e:
             return 400, {"error": f"invalid request ({e})"}
 
@@ -258,6 +311,7 @@ class ShareAPI:
         out = dict(page)
         if "content" in out:
             out["content"] = clean_blocks(out["content"])
+            self._blank_refs(out["content"], ids)
         if "database" in page:                           # a row: its own database's schema
             own = page["database"].get("schema") or {}
         else:
@@ -271,15 +325,36 @@ class ShareAPI:
         if "schema" in out:
             out["schema"] = self._schema(out["schema"], ids)
         if "database" in out:
-            d = dict(out["database"])
-            d["schema"] = self._schema(d.get("schema") or {}, ids)
-            if d.get("id") not in ids:
-                d["title"], d["icon"] = "", ""
-            out["database"] = d
+            if out["database"].get("id") in ids:
+                d = dict(out["database"])
+                d["schema"] = self._schema(d.get("schema") or {}, ids)
+                out["database"] = d
+            else:                                        # the database is outside: its schema is not shared
+                out["database"] = {"id": None, "title": "", "icon": "",
+                                   "schema": {"title_name": "", "properties": []}}
+                out.pop("props", None)                   # the row's values mean what that schema says
         if "rows" in out:
             out["rows"] = [{**r, "props": self._props(r.get("props") or {}, own)}
                            for r in out["rows"] if r.get("id") in ids]
         return out
+
+    def _blank_refs(self, node, ids) -> None:
+        """Titles of pages outside the tree are blanked wherever a block or inline node points at one. The node and
+        its pageId stay, so the web app can grey the reference out."""
+        if isinstance(node, list):
+            for x in node:
+                self._blank_refs(x, ids)
+        elif isinstance(node, dict):
+            if node.get("type") in PAGE_REF_TYPES:
+                props = node.get("props") if isinstance(node.get("props"), dict) else {}
+                if props.get("pageId") not in ids:
+                    if "title" in props:
+                        props["title"] = ""
+                    if "title" in node:
+                        node["title"] = ""
+            for v in node.values():
+                if isinstance(v, (list, dict)):
+                    self._blank_refs(v, ids)
 
     def _safe_props(self, props, db_id):
         """URL values pass the same rule as the browser's (web/src/safe.ts); other types are cleaned by the store."""
@@ -315,20 +390,29 @@ class ShareAPI:
         return status, out
 
     def quota_used(self) -> int:
-        """Bytes of the files uploaded to pages of this tree (the share's upload quota)."""
-        ids = self.ids()
-        return sum(r["size"] for r in self.s.q("SELECT page_id, size FROM files WHERE page_id IS NOT NULL")
-                   if r["page_id"] in ids)
+        """Bytes stored for files of pages in this tree (the share's quota), summed over the tree's files only."""
+        ids = list(self.ids())
+        total = 0
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            total += self.s.q1(f"SELECT COALESCE(SUM(size), 0) AS n FROM files WHERE page_id IN ({marks})",
+                               tuple(chunk))["n"]
+        return total
 
     # ------------------------------------------------------------------ reads
     def bootstrap(self, q, b):
-        info = self.app.info()
-        info["ai"] = {**info["ai"], "enabled": False}
-        info["offline"] = False
-        info["guest"] = {"kind": self.share["kind"], "root": self.root, "share_id": self.share["id"]}
         ids = self.ids()
         tree = [self._tidy(p, ids) for p in self.s.tree() if p["id"] in ids]
-        return 200, {"info": info, "settings": {}, "tree": tree}
+        return 200, {"info": self.guest_info(), "settings": {}, "tree": tree}
+
+    def guest_info(self) -> dict:
+        """What a guest may know about the host: no AI settings, no base path, no owner options."""
+        c = self.app.c
+        return {"version": __version__, "title": c.title, "lang": c.lang, "theme": c.theme,
+                "max_upload_mb": c.share_max_upload_mb, "grammar": bool(c.grammar_url), "offline": False,
+                "ai": {"enabled": False},
+                "guest": {"kind": self.share["kind"], "root": self.root, "share_id": self.share["id"]}}
 
     def trash(self, q, b):
         if self.s._in_trash(self.root):
@@ -413,6 +497,8 @@ class ShareHandler(srv.Handler):
     """The share listener's handler. Its router is an allowlist; see the module docstring."""
 
     limits: RateLimiter | None = None   # set per listener by make_share_server
+    quota: UploadQuota | None = None
+    touches: TouchThrottle | None = None
 
     # ------------------------------------------------------------------ transport
     def client_ip(self) -> str:
@@ -493,7 +579,8 @@ class ShareHandler(srv.Handler):
         if share is None:
             self.limits.bad_token(ip)
             return self.json(404, {"error": "not found"})
-        self.app.store.touch_share(share["id"])
+        if self.touches.due(share["id"]):              # the store hears about a share once a minute at most
+            self.app.store.touch_share(share["id"])
         query = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         try:
             return self._route(method, m.group(1), share, m.group(2) or "/", query, ip)
@@ -551,8 +638,31 @@ class ShareHandler(srv.Handler):
         api = ShareAPI(self, share)
         api.guard(pid, write=True)
         cfg = self.app.c
-        left = cfg.share_quota_mb * MB - api.quota_used()
-        return self.upload(limit=min(cfg.share_max_upload_mb * MB, max(left, 0)))
+        declared = (self.headers.get("Content-Length") or "").strip()
+        if not declared.isdigit():
+            return self.json(411, {"error": "Content-Length required"})
+        size = int(declared)
+        if size > cfg.share_max_upload_mb * MB:
+            self._drain()
+            return self.json(413, {"error": "file too large for a share link"})
+        if not self.quota.reserve(share["id"], size, api.quota_used, cfg.share_quota_mb * MB):
+            self._drain()
+            return self.json(413, {"error": "share quota is full"})
+        try:
+            return self.upload(limit=size)
+        finally:
+            self.quota.release(share["id"], size)
+
+    def _drain(self):
+        """Read a refused body (up to DRAIN_EXTRA more) so the client reads the 413, not a broken pipe."""
+        total = 0
+        try:
+            for piece in self._pieces():
+                total += len(piece)
+                if total > srv.DRAIN_EXTRA:
+                    break
+        except ValueError:
+            pass
 
     def _guest_body(self) -> dict:
         try:
