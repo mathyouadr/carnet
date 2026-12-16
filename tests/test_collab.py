@@ -82,7 +82,38 @@ class CollabHubTest(unittest.TestCase):
             self.hub.post_update(r, b"x", 1)
         self.assertEqual(self.s.collab_since(self.pid, 0), [])
         with self.assertRaises(PermissionError):
-            self.hub.compact(r, 1, b"x")
+            self.hub.compact(r, 1, b"x", 1)
+
+    def test_compact_stale_epoch_after_reset_leaves_log_unchanged(self):
+        w = self.join()
+        self.hub.post_update(w, b"u1", 1)
+        self.hub.post_update(w, b"u2", 1)
+        self.hub.reset(self.pid, "outside write")
+        self.hub.post_update(w, b"fresh", 2)
+        with self.assertRaises(Stale):
+            self.hub.compact(w, 1, b"old-state", 1)
+        self.assertEqual(self.s.collab_since(self.pid, 0), [(1, b"fresh")])
+
+    def test_compact_upto_beyond_max_seq_raises(self):
+        w = self.join()
+        self.hub.post_update(w, b"u1", 1)
+        self.hub.post_update(w, b"u2", 1)
+        with self.assertRaises(ValueError):
+            self.hub.compact(w, 3, b"state", 1)
+        self.assertEqual(self.s.collab_since(self.pid, 0), [(1, b"u1"), (2, b"u2")])
+
+    def test_compact_on_empty_log_raises(self):
+        w = self.join()
+        with self.assertRaises(ValueError):
+            self.hub.compact(w, 1, b"state", 1)
+
+    def test_compact_replaces_prefix(self):
+        w = self.join()
+        self.hub.post_update(w, b"u1", 1)
+        self.hub.post_update(w, b"u2", 1)
+        self.hub.post_update(w, b"u3", 1)
+        self.hub.compact(w, 2, b"state", 1)
+        self.assertEqual(self.s.collab_since(self.pid, 0), [(2, b"state"), (3, b"u3")])
 
     def test_stale_epoch_raises(self):
         a = self.join()

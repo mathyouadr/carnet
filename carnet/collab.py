@@ -148,10 +148,17 @@ class CollabHub:
             self._grants[pid] = (epoch, sub)
             return True
 
-    def compact(self, sub: Sub, upto: int, state: bytes) -> None:
+    def compact(self, sub: Sub, upto: int, state: bytes, epoch: int) -> None:
         with self._lock:
             self._check_writer_locked(sub)
-            self.store.collab_compact(sub.page_id, upto, state)
+            pid = sub.page_id
+            if epoch != self.store.collab_epoch(pid):
+                raise Stale()
+            entries = self.store.collab_since(pid, 0)
+            top = entries[-1][0] if entries else 0
+            if not 1 <= upto <= top:
+                raise ValueError(f"upto {upto} outside 1..{top}")
+            self.store.collab_compact(pid, upto, state)
 
     def reset(self, page_id: str, reason: str) -> int:
         with self._lock:
