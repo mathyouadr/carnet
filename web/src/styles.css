@@ -991,3 +991,9 @@ html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color
 html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="yellow"] { color: #ffd43b; }
 html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="brown"] { color: #e0955a; }
 html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color="gray"] { color: #a3acb9; }
+
+/* live session: who is on the page (under the title) */
+.cn-presence { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 2px 0 12px; font-size: 13px; color: var(--cn-fg-3); }
+.cn-presence-who { display: inline-flex; align-items: center; gap: 6px; }
+.cn-presence-av { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: 10px; font-weight: 600; letter-spacing: .02em; }
+.cn-presence-ro { color: var(--cn-fg-3); font-style: italic; }

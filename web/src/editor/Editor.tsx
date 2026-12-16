@@ -2,6 +2,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { combineByGroup, filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from "@blocknote/core";
 import { fr as bnFr, en as bnEn } from "@blocknote/core/locales";
 import { BlockNoteView } from "@blocknote/mantine";
+import { CollaborationExtension, blocksToYXmlFragment } from "@blocknote/core/yjs";
 import {
   FormattingToolbar, FormattingToolbarController, SuggestionMenuController, getDefaultReactSlashMenuItems,
   getFormattingToolbarItems, useComponentsContext, useCreateBlockNote,
@@ -29,6 +30,8 @@ import { BlockMenu, BlocksMenu, SelectionMenu } from "./BlockMenu";
 import { BlockSelectLayer, useBlockSelect } from "./blockSelect";
 import { PageMenu } from "../app/PageMenu";
 import { useTheme } from "../app/theme";
+import type { SseProvider } from "../collab/provider";
+import { colorFor, myName } from "../collab/identity";
 
 /** ✨ in BlockNote's selection toolbar (desktop). */
 function AIToolbarButton({ onClick }: { onClick: () => void }) {
@@ -42,6 +45,12 @@ function AIToolbarButton({ onClick }: { onClick: () => void }) {
 type EditorProps = {
   page: Page; editable: boolean; onChange: (blocks: any[]) => void; focusOnLoad?: boolean; toolbarSlot?: string; strict?: boolean;
   outline?: boolean;   // table of contents tab on the right (not in the side peek)
+  /** A live session (Yjs relay): the editor is bound to its fragment. Null = the classic editor from the page JSON. */
+  collab?: SseProvider | null;
+  /** The live session could not start filling the page (no content came in time): PageView falls back to classic. */
+  onCollabFail?: () => void;
+  /** Called once the session's document is filled (granted init or the first update of this epoch). */
+  onCollabFilled?: () => void;
 };
 
 /** A page that cannot be loaded must never blank the whole app: retry in plain-text mode, then show a message. */
@@ -66,10 +75,14 @@ export function Editor(props: EditorProps) {
   return <EditorBoundary {...props} />;
 }
 
-function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, strict, outline }: EditorProps) {
+function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, strict, outline, collab, onCollabFail, onCollabFilled }: EditorProps) {
   const app = useApp();
   const theme = useTheme();
   const host = useRef<HTMLDivElement>(null);
+  // false once this editor unmounts: the teardown of a bound editor may still report a change, which must not be saved.
+  // Declared before the editor hook so that its cleanup runs first.
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const dict = LANG === "fr" ? bnFr : bnEn;
   const editor: any = useCreateBlockNote({
     schema,
@@ -79,13 +92,67 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
       multi_column: LANG === "fr" ? mcLocales.fr : mcLocales.en,
       placeholders: { ...dict.placeholders, default: t("Start writing, or press / for commands"), emptyDocument: t("Start writing, or press / for commands") },
     } as any,
-    initialContent: page.content?.length ? sanitize(page.content, strict) : undefined,
+    // with a live session the document lives in the Yjs fragment: the JSON is only the first fill (see below)
+    initialContent: !collab && page.content?.length ? sanitize(page.content, strict) : undefined,
     uploadFile: async (file: File) => (await api.upload(file, file.name, page.id)).url,
     resolveFileUrl: async (url: string) => fileUrl(url),
-    extensions: [syntaxHighlighter],
+    extensions: collab ? [syntaxHighlighter, CollaborationExtension({
+      fragment: collab.fragment,
+      user: { name: myName(), color: colorFor(myName()) },
+      provider: { awareness: collab.awareness },
+      showCursorLabels: "activity",
+    })] : [syntaxHighlighter],
     tables: { splitCells: true, cellBackgroundColor: true, cellTextColor: true, headers: true },
     animations: false,
-  } as any, [page.id, strict]);
+  } as any, [page.id, strict, collab]);
+
+  // A live session shows the editor only once its content is there: the fill (granted to one client) or the first
+  // updates of the log. No content in 5 s: the classic editor takes over. Until then nothing can be typed.
+  const [ready, setReady] = useState(!collab);
+  const readyRef = useRef(!collab);
+  useEffect(() => {
+    if (!collab) { readyRef.current = true; setReady(true); return; }
+    readyRef.current = false;
+    setReady(false);
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const frag = collab.fragment;
+    const stop = () => { frag.unobserveDeep(seen); if (timer) clearTimeout(timer); timer = null; };
+    const show = () => {
+      if (done) return;
+      done = true; stop();
+      readyRef.current = true;
+      setReady(true);
+      onCollabFilled?.();
+    };
+    const fail = () => {
+      if (done) return;
+      done = true; stop();
+      onCollabFail?.();
+    };
+    function seen() { if (frag.length > 0) show(); }
+    frag.observeDeep(seen);
+    timer = setTimeout(fail, 5000);
+    (async () => {
+      if (collab.needsInit && await collab.claimInit()) {
+        if (done) return;
+        // an empty page still gets one paragraph: the log must not stay empty, or the other participants would wait
+        const blocks = sanitize(page.content || [], strict);
+        blocksToYXmlFragment(editor, blocks.length ? blocks : [{ type: "paragraph", content: [] }] as any, frag);
+        show();
+      } else seen();
+    })();
+    return () => { done = true; stop(); };
+  }, [editor, collab]);  // eslint-disable-line
+
+  // The saver writes the page JSON. Becoming the saver, it saves what the session holds now: the previous
+  // saver's last text may not have been saved yet.
+  useEffect(() => {
+    if (!collab) return;
+    return collab.on("saver", (isSaver) => {
+      if (isSaver && readyRef.current && collab.fragment.length > 0) onChange(editor.document as any[]);
+    });
+  }, [editor, collab]);  // eslint-disable-line
 
   useEffect(() => {
     if (focusOnLoad && editable) setTimeout(() => editor.focus(), 50);
@@ -412,7 +479,7 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
       <BlockSelectLayer rects={bsel.rects} box={bsel.box} />
       {editable && <DocsToolbar editor={editor} pageId={page.id} slot={toolbarSlot} onAI={aiOn ? () => openAI("page") : undefined} onChat={aiAvailable ? () => setChat((c) => !c) : undefined}
         onSpell={spell ? () => (gram.open ? gram.setOpen(false) : spell()) : undefined} />}
-      <BlockNoteView editor={editor} editable={editable} theme={theme} onChange={() => onChange(editor.document as any[])}
+      <BlockNoteView editor={editor} editable={editable && ready} theme={theme} onChange={() => { if (mounted.current && readyRef.current) onChange(editor.document as any[]); }}
         slashMenu={false} formattingToolbar={!app.mobile && !aiOn} sideMenu={editable && !app.mobile} emojiPicker>
         {aiOn && !app.mobile && (
           <FormattingToolbarController formattingToolbar={() => (

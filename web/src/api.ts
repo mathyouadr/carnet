@@ -117,9 +117,9 @@ export const api = {
     });
   },
   /** A save sent as the page closes: keepalive lets the browser finish it after the unload. Bypasses the queue. */
-  postKeepalive(path: string, body: any): void {
+  postKeepalive(path: string, body: any, headers?: Record<string, string>): void {
     fetch(BASE + path, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
       credentials: "same-origin", keepalive: true,
     }).catch(() => undefined);
   },

@@ -90,6 +90,7 @@ export class SseProvider {
     this.fragment = this.doc.getXmlFragment(FRAGMENT_NAME);
     this.awareness = new Awareness(this.doc);
     this.awareness.setLocalStateField("user", { name: opts.name, color: opts.color });
+    this.awareness.setLocalStateField("canWrite", opts.canWrite);
     this.doc.on("update", this.onDocUpdate);
     this.awareness.on("update", this.onAwareness);
   }
@@ -109,7 +110,10 @@ export class SseProvider {
   async claimInit(): Promise<boolean> {
     if (!this.canWrite || !this.needsInit || !this.online || !this.clientId) return false;
     try {
-      const r = await api.post<{ granted: boolean }>(`${this.path}/init`, {}, { "X-Collab-Client": this.clientId });
+      // an empty body: the server's /init route does not read one, and an unread JSON body would corrupt the next request
+      const res = await postRaw(`${this.path}/init`, new Uint8Array(0), { "X-Collab-Client": this.clientId });
+      if (!res.ok) return false;
+      const r = await res.json().catch(() => null);
       return r?.granted === true;
     } catch {
       return false;
@@ -322,6 +326,18 @@ export class SseProvider {
       }, BATCH_MS);
     }
   };
+
+  /** Sends the queued edits at once, with keepalive so the browser finishes them while the page unloads.
+   *  Best effort: a body over the keepalive limit (64 KB) is not sent. */
+  flushNow(): void {
+    if (!this.online || this.dead || !this.canWrite || this.gate.blocked || this.pending.length === 0) return;
+    const update = this.pending.length === 1 ? this.pending[0] : Y.mergeUpdates(this.pending);
+    this.pending = [];
+    fetch(BASE + `${this.path}/update`, {
+      method: "POST", body: update as BodyInit, keepalive: true, credentials: "same-origin",
+      headers: { "Content-Type": "application/octet-stream", "X-Collab-Client": this.clientId, "X-Carnet-Collab": String(this.epoch) },
+    }).catch(() => undefined);
+  }
 
   /** Sends the queued edits, one POST at a time, in order. Nothing is sent while the stream is down or blocked. */
   private async flush(): Promise<void> {
