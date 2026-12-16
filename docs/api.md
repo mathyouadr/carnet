@@ -73,6 +73,61 @@ A schema is `{title_name, properties: [{id, name, type, options?, database_id?, 
 | GET | `/files/{id}/{name}` | an uploaded file; `Range: bytes=a-b` (one range) answers **206**, unsatisfiable ranges **416** |
 | GET | `/healthz` | `{ok, version}` |
 
+## Shares and live co-editing
+
+Shares are off unless `CARNET_SHARE_PORT` is set (every share route then answers **409** `{"error": "sharing is off"}`).
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/shares` | `?page_id=` | `{results: [{id, page_id, kind, created_at, last_seen_at}]}`: live shares, never the token |
+| POST | `/api/shares` | `{page_id, kind}` (`kind`: `read` or `edit`) | `{share, url}`: the token appears only in `url` (`CARNET_SHARE_ORIGIN` + `/s/<token>/`) |
+| DELETE | `/api/shares/{id}` | | revokes the link and closes its live streams |
+
+Tokens are random, stored only as a SHA-256 hash. A share covers its page and every sub-page.
+
+**Live co-editing** (`/api/collab/{page_id}`, on the owner entry and under `/s/<token>/` on the share entry).
+The server is a relay: it stores the Yjs update log and does not read the text.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/collab/{id}` | `text/event-stream`: the update log and awareness of the page, with keepalive comments |
+| POST | `/api/collab/{id}/init` | claims the initial document; returns `{granted}` |
+| POST | `/api/collab/{id}/update` | a Yjs update (binary, max 2 MB); needs `X-Collab-Client` |
+| POST | `/api/collab/{id}/awareness` | cursor and name state (max 16 KB); needs `X-Collab-Client` |
+| POST | `/api/collab/{id}/compact` | the saver stores the fragment; needs `X-Collab-Client` |
+
+A save made while a live session runs carries `X-Carnet-Collab: <epoch>`; a stale epoch answers **409** `{"error": "stale", "epoch"}`.
+A live session keeps a version at most every 10 minutes. Only the text of a page is live: title and properties
+still use the ordinary `POST /api/pages/{id}` with `rev`.
+
+**Share entry** (`CARNET_SHARE_HOST:CARNET_SHARE_PORT`, behind a reverse proxy). Its router is an allowlist: anything
+that is not a route below answers **404**. Every response carries `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`, and no `Set-Cookie`.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/s/{token}/` · `/s/{token}/p/{id}` | the guest app (no host skin, no `EXTRA_HEAD` / `EXTRA_BODY`) |
+| GET | `/s/{token}/api/bootstrap` · `/api/trash` | the tree in scope |
+| GET / POST / DELETE | `/s/{token}/api/pages/{id}` | in scope; POST needs an `edit` link; DELETE moves to the trash |
+| POST | `/s/{token}/api/pages` · `/api/pages/{id}/move` · `/duplicate` · `/restore` | `edit` links only, inside the tree |
+| GET / POST | `/s/{token}/api/databases/{id}/rows` | rows of a database in scope |
+| POST | `/s/{token}/api/templates/{id}/use` | `edit` links only |
+| POST | `/s/{token}/api/files` | `edit` links only; quota `CARNET_SHARE_QUOTA_MB` per share, size `CARNET_SHARE_MAX_UPLOAD_MB` |
+| GET | `/s/{token}/files/{id}/{name}` | a file of a page in scope |
+| GET | `/s/{token}/api/collab/{id}` (+ POST sub-routes) | live editing of a page in scope; POST needs an `edit` link |
+| POST | `/s/{token}/api/grammar` | only when `CARNET_GRAMMAR_URL` is set |
+
+Guests never reach search, graph, favourites, settings, import/export, AI, versions, emptying the trash, deleting
+forever, or pages outside the tree; a page mentioned from inside the tree shows its label only, and its link is
+unreachable. Requests from an IP that sends too many bad tokens get **429**; too many live streams from one IP get **429**.
+
+**Known limitations**
+
+- The live document of a shared page carries the visible label of mentions of non-shared pages. The pages themselves stay unreachable.
+- Text typed in the instant before an outside (API) write can end up in a "kept copy" instead of the page.
+- A live session that started with text cannot save a fully cleared document.
+- A guest's read cost grows with the number of rows in a database in scope.
+
 ## Markdown folders (read-only)
 
 With `CARNET_MD_FOLDERS=Name=/path`, the pages of a Markdown folder show up in `/api/bootstrap`, `/api/pages`,

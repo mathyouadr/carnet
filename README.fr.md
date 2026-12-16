@@ -42,6 +42,14 @@ Pour garder des fichiers `.md` là où ils sont : `CARNET_MD_FOLDERS=Coffre=/che
 
 Pour partir : **Paramètres → Tout exporter** donne un zip de fichiers Markdown (sous-pages en dossiers, pièces jointes dans `_files/`).
 
+## Partage
+
+Une page (et tout ce qu'elle contient) se partage avec quiconque a le lien : *⋯ → Partager*, en lien de **lecture** ou de **modification**. Les personnes avec un lien de modification écrivent le texte en direct avec vous, curseurs colorés. Les invités n'ont pas de compte et ne voient rien d'autre : ni recherche, ni réglages, ni export, ni IA.
+
+Le partage est désactivé tant que `CARNET_SHARE_PORT` n'est pas défini. Carnet ouvre alors un second port, qui ne répond qu'aux liens (`/s/<jeton>/…`). N'exposez **que ce port**, derrière un proxy inverse en HTTPS, avec `CARNET_SHARE_ORIGIN` (l'URL publique) et `CARNET_SHARE_TRUSTED_PROXY` (l'IP du proxy). Le port principal de Carnet reste privé.
+
+Limites connues : une page partagée affiche le libellé (pas la page) des mentions de pages non partagées ; le texte tapé juste avant une écriture API externe peut atterrir dans une « copie conservée » ; une session en direct commencée avec du texte ne peut pas enregistrer un document entièrement vidé ; les lectures invité ralentissent quand une base grossit. Détails : [docs/api.md](docs/api.md#shares-and-live-co-editing).
+
 ## API
 
 Les pages acceptent et renvoient du **Markdown** : voir [docs/api.md](docs/api.md).
