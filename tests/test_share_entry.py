@@ -589,7 +589,7 @@ class FixRound2Tests(ShareCase):
         row = self.store.create({"title": "row", "parent_id": rdb,
                                  "props": {"rel1": [self.outside, self.child]}})["id"]
         self.assertEqual(json.loads(self.edit("GET", f"/api/pages/{row}")[2])["props"], {"rel1": [self.child]})
-        st, _, body = self.edit("POST", f"/api/pages/{row}", {"title": "row2", "props": {}})
+        st, _, body = self.edit("POST", f"/api/pages/{row}", {"title": "row2", "props": {"rel1": []}})
         self.assertEqual(st, 200, body)
         self.assertEqual(self.store.page(row)["title"], "row2")
         self.assertEqual(self.store.page(row)["props"], {"rel1": [self.outside]})
@@ -631,6 +631,60 @@ class FixRound2Tests(ShareCase):
             st, _, body = self.read("GET", f"/api/databases/{rdb}/rows?{key}={self.outside}")
             self.assertEqual(st, 200)
             self.assertEqual(sorted(r["title"] for r in json.loads(body)["results"]), ["linked", "plain"], key)
+
+    def test_F5_guest_can_clear_an_in_tree_relation(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": ""}]}})["id"]
+        row = self.store.create({"title": "row", "parent_id": rdb, "props": {"rel1": [self.child]}})["id"]
+        st, _, body = self.edit("POST", f"/api/pages/{row}", {"props": {"rel1": []}})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.store.page(row)["props"].get("rel1") or [], [])
+
+    def test_F5_clearing_keeps_the_outside_value_only(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": ""}]}})["id"]
+        row = self.store.create({"title": "row", "parent_id": rdb,
+                                 "props": {"rel1": [self.outside, self.child]}})["id"]
+        self.assertEqual(self.edit("POST", f"/api/pages/{row}", {"props": {"rel1": []}})[0], 200)
+        self.assertEqual(self.store.page(row)["props"], {"rel1": [self.outside]})
+
+    def test_F5_guest_create_refuses_an_outside_relation_target(self):
+        other = self.store.create({"title": "Other", "kind": "database", "parent_id": self.top,
+                                   "schema": {"title_name": "Name", "properties": []}})["id"]
+        st, _, body = self.edit("POST", "/api/pages", {"parent_id": self.root, "kind": "database", "title": "New",
+                                                        "schema": {"title_name": "Name", "properties": [
+                                                            {"id": "r1", "name": "Link", "type": "relation",
+                                                             "database_id": other}]}})
+        self.assertEqual(st, 200, body)
+        new = json.loads(body)["id"]
+        self.assertEqual(self.store.page(new)["schema"]["properties"][0]["database_id"], "")
+
+    def test_F6_hidden_view_filter_is_not_shown_and_survives_guest_saves(self):
+        rdb = self.store.create({"title": "Tasks", "kind": "database", "parent_id": self.root, "schema": {
+            "title_name": "Name", "properties": [{"id": "rel1", "name": "Link", "type": "relation",
+                                                  "database_id": ""}]}})["id"]
+        hidden = {"prop": "rel1", "op": "contains", "value": [self.outside]}
+        title_f = {"prop": "__title", "op": "contains", "value": "x"}
+        self.store.update(rdb, {"views": [{"id": "v1", "name": "Table", "type": "table",
+                                           "filters": [hidden, title_f]}]})
+        st, _, body = self.edit("GET", f"/api/pages/{rdb}")
+        self.assertEqual(st, 200)
+        self.assertNotIn(self.outside, body.decode())
+        views = json.loads(body)["views"]
+        self.assertEqual(views[0]["filters"], [title_f])
+        # the guest saves its view back unchanged: the hidden filter stays
+        self.assertEqual(self.edit("POST", f"/api/pages/{rdb}", {"views": views})[0], 200)
+        self.assertEqual(self.store.page(rdb)["views"][0]["filters"], [title_f, hidden])
+        # the guest removes its own filter: the hidden one still stays
+        views[0]["filters"] = []
+        self.assertEqual(self.edit("POST", f"/api/pages/{rdb}", {"views": views})[0], 200)
+        self.assertEqual(self.store.page(rdb)["views"][0]["filters"], [hidden])
+        # a guest-sent filter naming an outside page is not stored
+        views[0]["filters"] = [{"prop": "rel1", "op": "contains", "value": [self.outside]}]
+        self.assertEqual(self.edit("POST", f"/api/pages/{rdb}", {"views": views})[0], 200)
+        self.assertEqual(self.store.page(rdb)["views"][0]["filters"], [hidden])
 
 
 if __name__ == "__main__":

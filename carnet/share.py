@@ -350,6 +350,8 @@ class ShareAPI:
                 out.pop("props", None)                   # the row's values mean what that schema says
         if "rows" in out:
             out["rows"] = [self._narrow_row(r, own) for r in out["rows"] if r.get("id") in ids]
+        if "views" in out:
+            out["views"] = self._narrow_views(out["views"], ids)
         return out
 
     def _blank_refs(self, node, ids) -> None:
@@ -417,8 +419,9 @@ class ShareAPI:
         return out
 
     def _keep_hidden_relations(self, props, row, schema, ids) -> dict:
-        """A guest's props replace the stored ones, so the relation values that point outside the tree (hidden from
-        the guest) are carried over from the stored row."""
+        """A guest's props replace the stored relation values they send: the values pointing outside the tree (hidden
+        from the guest) are carried over, the in-tree ones are the guest's to set, an empty list clears them. A
+        relation the guest didn't send is left alone (the store merges it from the stored row)."""
         stored = _loads(row["props"], {})
         stored = stored if isinstance(stored, dict) else {}
         out = dict(props)
@@ -426,21 +429,22 @@ class ShareAPI:
             if p.get("type") != "relation":
                 continue
             k = p["id"]
-            cur = out.get(k) if isinstance(out.get(k), list) else []
+            sent = next((x for x in (k, p.get("name"), str(p.get("name", "")).lower()) if x in out), None)
+            if sent is None:
+                continue
+            val = out.pop(sent)
+            cur = val if isinstance(val, list) else []
             old = stored.get(k) if isinstance(stored.get(k), list) else []
-            merged = [x for x in cur if x in ids] + [x for x in old if x not in ids and x not in cur]
-            if merged:
-                out[k] = merged
-            else:
-                out.pop(k, None)
+            out[k] = [x for x in cur if x in ids] + [x for x in old if x not in ids and x not in cur]
         return out
 
-    def _keep_hidden_targets(self, schema, row, ids):
+    def _keep_hidden_targets(self, schema, stored_schema, ids):
         """A guest's schema replaces the stored one: a relation property whose target database is outside the tree
-        keeps that target (the guest can't see it, so it can't send it back)."""
+        keeps that target (the guest can't see it, so it can't send it back). A new target outside the tree is
+        refused (blank)."""
         if not isinstance(schema, dict) or not isinstance(schema.get("properties"), list):
             return schema
-        stored = {p.get("id"): p for p in self.s.schema_of(row)["properties"]}
+        stored = {p.get("id"): p for p in stored_schema.get("properties", [])}
         props = []
         for p in schema["properties"]:
             if isinstance(p, dict) and p.get("type") == "relation" and p.get("database_id") not in ids:
@@ -450,6 +454,41 @@ class ShareAPI:
                 p = {**p, "database_id": hidden}
             props.append(p)
         return {**schema, "properties": props}
+
+    def _outside_refs(self, value, ids) -> bool:
+        """True when a filter value names a page that exists but is outside the tree."""
+        for x in (value if isinstance(value, list) else [value]):
+            if isinstance(x, str) and x not in ids and self.s.q1("SELECT 1 AS x FROM pages WHERE id=?", (x,)):
+                return True
+        return False
+
+    def _narrow_views(self, views, ids) -> list:
+        """A database's views as a guest sees them: filters on values that name outside pages are dropped."""
+        out = []
+        for v in views if isinstance(views, list) else []:
+            if not isinstance(v, dict):
+                continue
+            if isinstance(v.get("filters"), list):
+                v = {**v, "filters": [f for f in v["filters"]
+                                      if not (isinstance(f, dict) and self._outside_refs(f.get("value"), ids))]}
+            out.append(v)
+        return out
+
+    def _guest_views(self, views, stored_views, ids):
+        """Views a guest sends back: its own filters (minus outside references) plus the stored filters that name
+        outside pages. None when the value is not a list of views."""
+        if not isinstance(views, list):
+            return None
+        stored = {v.get("id"): v for v in stored_views if isinstance(v, dict)}
+        out = []
+        for v in self._narrow_views(views, ids):
+            old = stored.get(v.get("id"))
+            if old is not None:
+                hidden = [f for f in (old.get("filters") or []) if isinstance(f, dict)
+                          and self._outside_refs(f.get("value"), ids)]
+                v = {**v, "filters": [*(v.get("filters") or []), *hidden]}
+            out.append(v)
+        return out
 
     def _clean_write(self, body: dict, db_id) -> dict:
         if "content" in body:
@@ -530,7 +569,16 @@ class ShareAPI:
     def create_page(self, q, b):
         parent = b.get("parent_id")
         self.guard(parent, write=True)
+        ids = self.ids()
         body = self._clean_write({k: b[k] for k in CREATE_KEYS if k in b}, parent)
+        if "schema" in body:
+            body["schema"] = self._keep_hidden_targets(body["schema"], {"properties": []}, ids)
+        if "views" in body:
+            views = self._guest_views(body["views"], [], ids)
+            if views is None:
+                body.pop("views")
+            else:
+                body["views"] = views
         return self._write("POST", "/api/pages", body)
 
     def update_page(self, q, b, pid):
@@ -540,7 +588,13 @@ class ShareAPI:
         ids = self.ids()
         body = self._clean_write({k: b[k] for k in UPDATE_KEYS if k in b}, parent)
         if "schema" in body:
-            body["schema"] = self._keep_hidden_targets(body["schema"], row, ids)
+            body["schema"] = self._keep_hidden_targets(body["schema"], self.s.schema_of(row), ids)
+        if "views" in body:
+            views = self._guest_views(body["views"], _loads(row["views"], []), ids)
+            if views is None:
+                body.pop("views")
+            else:
+                body["views"] = views
         if "props" in body:
             if parent and parent not in ids:             # a row whose database is outside: its values stay hidden
                 body.pop("props")
