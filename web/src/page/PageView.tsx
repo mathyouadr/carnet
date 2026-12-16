@@ -421,7 +421,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   const isDb = page.kind === "database";
   const isRow = !!page.database;
   const o = page.options || {};
-  const cls = ["cn-page", o.full_width ? "full" : "", o.small_text ? "small" : "", o.font ? "font-" + o.font : "", peek ? "peek" : "", isDb ? "is-db" : ""].join(" ");
+  const cls = ["cn-page", o.full_width !== false ? "full" : "", o.small_text ? "small" : "", o.font ? "font-" + o.font : "", peek ? "peek" : "", isDb ? "is-db" : ""].join(" ");
   const referenced = new Set<string>();
   const walk = (bs: any[]) => bs?.forEach((b) => { if (b?.props?.pageId) referenced.add(b.props.pageId); walk(b?.children || []); (Array.isArray(b?.content) ? b.content : []).forEach((c: any) => c?.props?.pageId && referenced.add(c.props.pageId)); });
   walk(page.content);
