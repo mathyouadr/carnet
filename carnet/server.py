@@ -30,7 +30,7 @@ from .api import API, dumps
 from .collab import CollabHub, Stale
 from .config import Config
 from .mdfolders import MdFolders, parse_spec
-from .sanitize import clean_blocks
+from .sanitize import blank_content, clean_blocks
 from .store import Invalid, NotFound, Store
 
 log = logging.getLogger("carnet")
@@ -531,9 +531,13 @@ class Handler(BaseHTTPRequestHandler):
             current = store.collab_epoch(pid)
             if hdr is not None and hdr.strip() == str(current):
                 body.pop("rev", None)                 # the CRDT already merged it: no conflict check
-                if hub.maybe_snapshot(pid):
+                # a save that blanks a page with text (a client that saved before its document was rendered) keeps the
+                # text in history whatever the history window says: the snapshot is forced
+                wipe = "content" in body and blank_content(body["content"]) and not blank_content(store.page(pid)["content"])
+                due = hub.maybe_snapshot(pid)
+                if due or wipe:
                     with store.tx():
-                        store._snapshot(store._row(pid))      # the state before this save
+                        store._snapshot(store._row(pid), force=wipe)      # the state before this save
                 reset = False
             elif hdr is not None and hdr.strip() == str(arrival):
                 return 409, {"error": "stale", "epoch": current}

@@ -756,10 +756,11 @@ class Store:
         return self.duplicate(template_id, parent_id=parent_id, as_template=False, title=title)
 
     # ------------------------------------------------------------------ versions
-    def _snapshot(self, r):
-        """Keep the state *before* an edit: one entry per editing window of VERSION_WINDOW seconds."""
+    def _snapshot(self, r, force=False):
+        """Keep the state *before* an edit: one entry per editing window of VERSION_WINDOW seconds. ``force`` skips the
+        window (a wipe must always leave the text in history)."""
         last = self.q1("SELECT id, created_at FROM versions WHERE page_id=? ORDER BY id DESC LIMIT 1", (r["id"],))
-        if last and (dt.datetime.now(dt.timezone.utc) - _parse_ts(last["created_at"])).total_seconds() < VERSION_WINDOW:
+        if not force and last and (dt.datetime.now(dt.timezone.utc) - _parse_ts(last["created_at"])).total_seconds() < VERSION_WINDOW:
             return
         self.x("INSERT INTO versions(page_id, created_at, title, icon, content, props) VALUES (?,?,?,?,?,?)",
                (r["id"], r["updated_at"], r["title"], r["icon"], r["content"], r["props"]))

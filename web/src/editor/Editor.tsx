@@ -2,7 +2,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { combineByGroup, filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from "@blocknote/core";
 import { fr as bnFr, en as bnEn } from "@blocknote/core/locales";
 import { BlockNoteView } from "@blocknote/mantine";
-import { CollaborationExtension, blocksToYXmlFragment } from "@blocknote/core/yjs";
+import { CollaborationExtension, blocksToYXmlFragment, yXmlFragmentToBlocks } from "@blocknote/core/yjs";
 import {
   FormattingToolbar, FormattingToolbarController, SuggestionMenuController, getDefaultReactSlashMenuItems,
   getFormattingToolbarItems, useComponentsContext, useCreateBlockNote,
@@ -75,6 +75,13 @@ export function Editor(props: EditorProps) {
   return <EditorBoundary {...props} />;
 }
 
+/** True when some block holds text (anywhere in its content or children). */
+function hasText(x: any): boolean {
+  if (Array.isArray(x)) return x.some(hasText);
+  if (x && typeof x === "object") return (typeof x.text === "string" && x.text.length > 0) || hasText(x.content) || hasText(x.children);
+  return false;
+}
+
 function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, strict, outline, collab, onCollabFail, onCollabFilled }: EditorProps) {
   const app = useApp();
   const theme = useTheme();
@@ -110,10 +117,24 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
   // updates of the log. No content in 5 s: the classic editor takes over. Until then nothing can be typed.
   const [ready, setReady] = useState(!collab);
   const readyRef = useRef(!collab);
+  // The text the session had when it was filled (its JSON). A live session never saves an empty document over it.
+  const fillHadText = useRef(false);
+  // Every save of the document goes through here. In a live session the source of truth is the Yjs fragment, not
+  // editor.document: the editor can report a change while the fragment is not rendered into it yet (its document is
+  // then the empty placeholder), and that placeholder is what the saver used to write over the page.
+  const emitBlocks = () => {
+    if (!mounted.current || !readyRef.current) return;
+    if (!collab) { onChange(editor.document as any[]); return; }
+    if (collab.fragment.length === 0) return;                 // nothing in the session yet
+    const blocks = yXmlFragmentToBlocks(editor, collab.fragment) as any[];
+    if (!hasText(blocks) && fillHadText.current) return;      // a session that began with text never saves an empty one
+    onChange(blocks);
+  };
   useEffect(() => {
     if (!collab) { readyRef.current = true; setReady(true); return; }
     readyRef.current = false;
     setReady(false);
+    fillHadText.current = hasText(page.content || []);
     let done = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const frag = collab.fragment;
@@ -150,7 +171,7 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
   useEffect(() => {
     if (!collab) return;
     return collab.on("saver", (isSaver) => {
-      if (isSaver && readyRef.current && collab.fragment.length > 0) onChange(editor.document as any[]);
+      if (isSaver) emitBlocks();
     });
   }, [editor, collab]);  // eslint-disable-line
 
@@ -496,7 +517,7 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
       <BlockSelectLayer rects={bsel.rects} box={bsel.box} />
       {editable && <DocsToolbar editor={editor} pageId={page.id} slot={toolbarSlot} onAI={aiOn ? () => openAI("page") : undefined} onChat={aiAvailable ? () => setChat((c) => !c) : undefined}
         onSpell={spell ? () => (gram.open ? gram.setOpen(false) : spell()) : undefined} />}
-      <BlockNoteView editor={editor} editable={editable && ready} theme={theme} onChange={() => { if (mounted.current && readyRef.current) onChange(editor.document as any[]); }}
+      <BlockNoteView editor={editor} editable={editable && ready} theme={theme} onChange={() => emitBlocks()}
         slashMenu={false} formattingToolbar={!app.mobile && !aiOn} sideMenu={editable && !app.mobile} emojiPicker>
         {aiOn && !app.mobile && (
           <FormattingToolbarController formattingToolbar={() => (

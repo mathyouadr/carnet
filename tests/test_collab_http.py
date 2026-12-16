@@ -365,6 +365,21 @@ class CollabHTTPTests(ServerCase):
         self.assertEqual(len(versions), 1)
         self.assertEqual(self.store.version(versions[0]["id"])["content"], old)
 
+    def test_collab_save_that_blanks_the_page_keeps_the_text_even_inside_the_history_window(self):
+        """A live save of an empty document over text (the client wipe) is snapshotted even when a version was just
+        taken: the window would otherwise skip it and the text would be gone for good."""
+        text = [{"type": "paragraph", "content": [{"type": "text", "text": "keep me", "styles": {}}]}]
+        self.store.update(self.pid, {"content": text})
+        self.store._snapshot(self.store._row(self.pid))            # a version just now: the window is open
+        before = len(self.store.versions(self.pid))
+        self.hub.join(self.pid, None, True, "a")
+        st, _, _ = self.raw("POST", f"/api/pages/{self.pid}", headers={"X-Carnet-Collab": str(self.epoch())},
+                            body={"content": [{"type": "paragraph", "content": []}]})
+        self.assertEqual(st, 200)
+        versions = self.store.versions(self.pid)
+        self.assertEqual(len(versions), before + 1)
+        self.assertIn(text, [self.store.version(v["id"])["content"] for v in versions])
+
     def test_version_restore_resets_the_page(self):
         sub = self.hub.join(self.pid, None, True, "a")
         self.store.update(self.pid, {"content": [{"type": "paragraph", "content": []}]})

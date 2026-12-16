@@ -214,6 +214,19 @@ def _blocks(items, depth: int = 0) -> list:
     return out
 
 
+def blank_content(blocks) -> bool:
+    """True when the document holds nothing but empty paragraphs (or no blocks): what a wiped live session saves."""
+    def has_text(x):
+        if isinstance(x, list):
+            return any(has_text(i) for i in x)
+        if isinstance(x, dict):
+            return bool(x.get("text")) or has_text(x.get("content")) or has_text(x.get("children"))
+        return isinstance(x, str) and x != ""
+    if not isinstance(blocks, list):
+        return False
+    return all(isinstance(b, dict) and b.get("type") == "paragraph" and not has_text(b) for b in blocks)
+
+
 def clean_blocks(blocks: list) -> list:
     """A copy of `blocks` with only what Carnet's editor can produce; raises Invalid on bad structure."""
     if not isinstance(blocks, list):
