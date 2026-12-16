@@ -63,6 +63,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   const timer = useRef<any>(null);
   const rev = useRef(0);
   const inFlight = useRef(false);
+  const saving = useRef<Promise<void>>(Promise.resolve());   // settles when the save in progress has finished
   // live session (Yjs relay): the provider the editor is bound to (null = classic editor), and the handlers its events call
   const liveRef = useRef<SseProvider | null>(null);
   const resetRef = useRef<(reason: string) => void>(() => {});
@@ -87,11 +88,14 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   // a row edited in its database view (peek open) or by another tab
   useChanged(pageId, () => { if (!pending.current) load(); });
 
-  const flush = useCallback(async (): Promise<void> => {
+  // Sends what is queued. Resolves true when the queue is drained (nothing pending once the save in progress, if any,
+  // has finished), false when something is still waiting (a network retry is scheduled). Callers that must not race a
+  // save (a reload, the close path) await it.
+  const flush = useCallback(async (): Promise<boolean> => {
     clearTimeout(timer.current);
-    if (inFlight.current) { timer.current = setTimeout(flush, 300); return; }   // one save at a time
+    if (inFlight.current) { await saving.current; return flush(); }   // one save at a time: wait for it, then send the rest
     const p0 = pending.current;
-    if (!p0) { dirty.current = false; return; }
+    if (!p0) { dirty.current = false; return true; }
     pending.current = null;
     // a live session: only its saver writes the page JSON, and says which epoch it writes for
     const cp = liveRef.current;
@@ -99,9 +103,11 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     if (p.content !== undefined && !mayPostContent(cp, filled.current === cp, cp === frozen.current)) delete p.content;
     if (p.content === undefined && p.title === undefined) {
       if (!pending.current) { dirty.current = false; setSaveState("saved"); }
-      return;
+      return !pending.current;
     }
     const headers = cp && p.content !== undefined ? { "X-Carnet-Collab": String(cp.epoch) } : undefined;
+    let release: () => void = () => {};
+    saving.current = new Promise<void>((r) => { release = r; });
     inFlight.current = true;
     const id = pageIdRef.current;
     setSaveState("saving");
@@ -154,8 +160,19 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
       }
     } finally {
       inFlight.current = false;
+      release();
     }
+    return !pending.current;
   }, [setPage]);  // eslint-disable-line
+
+  // Drains the queue: retries with backoff while a save keeps failing. True when nothing is left to send.
+  const drain = async (): Promise<boolean> => {
+    for (let i = 0; i < RELOAD_TRIES; i++) {
+      if (await flush()) return true;
+      await new Promise((r) => setTimeout(r, RELOAD_BACKOFF_MS * 2 ** i));
+    }
+    return false;
+  };
 
   const queue = useCallback((patch: { content?: any[]; title?: string }, delay = 700) => {
     // a content save only from the saver of a filled session (see saveGate.ts); the classic editor always may
@@ -215,8 +232,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     clearTimeout(timer.current);
     const pid = pageIdRef.current;
     (async () => {
-      if (title !== undefined) await flush();   // a title typed meanwhile is kept
-      dirty.current = false;
+      if (await drain()) dirty.current = false;   // a title typed meanwhile is kept until it is saved
       for (let i = 0; i < RELOAD_TRIES; i++) {
         if (await loadRef.current(true, false)) { setReloading(false); return; }
         if (pageIdRef.current !== pid) return;
@@ -231,9 +247,12 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   // Live session: one provider per page, editable mode and version (a reset bumps the version: a new session).
   const collabOk = !!page && page.kind !== "database" && !page.readonly && !page.in_trash && !getCacheState().offline && collabOff.current !== pageId;
   const collabKey = `${pageId}:${editable}:${version}`;
-  const [collab, setCollab] = useState<{ key: string; provider: SseProvider | null; ready: boolean }>({ key: "", provider: null, ready: false });
+  const [collab, setCollab] = useState<{ key: string; provider: SseProvider | null; ready: boolean; readOnly?: boolean }>({ key: "", provider: null, ready: false });
   const live = collab.key === collabKey ? collab.provider : null;
   const liveReady = !!live && collab.ready;
+  // editing waits for the connect outcome: before the effect has run (first render) and while connecting
+  const connecting = collabOk && (collab.key !== collabKey || (!!live && !liveReady));
+  const downgraded = collab.key === collabKey && !!collab.readOnly;
   liveRef.current = live;
   useEffect(() => {
     if (!collabOk) { setCollab({ key: collabKey, provider: null, ready: false }); return; }
@@ -244,6 +263,11 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     const offs = [
       p.on("reset", (info) => { if (alive) resetRef.current(info.reason); }),
       p.on("closed", (reason) => { if (alive) closedRef.current(reason); }),
+      p.on("readonly", () => {
+        if (!alive) return;
+        setCollab((c) => (c.provider === p ? { ...c, readOnly: true } : c));
+        appRef.current.toast(t("This link is now read-only"));
+      }),
     ];
     p.connect().then((r) => {
       if (!alive) return;
@@ -268,7 +292,11 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     if (reason === "revoked" || reason === "scope") appRef.current.toast(t("This page is no longer shared"));
     const pid = pageIdRef.current;
     (async () => {
-      await flush();
+      // the save in flight must land before the reload reads the page (drain waits for it)
+      if (!(await drain())) {
+        appRef.current.toast(t("Your changes could not be saved: {msg}").replace("{msg}", t("the connection is down")));
+        return;
+      }
       dirty.current = false;
       if (pageIdRef.current === pid) await loadRef.current();   // remount with the page JSON, without a session
     })();
@@ -351,7 +379,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
             {/* connecting: the classic content is shown read-only (no blank page); a live session takes over when ready,
                 and an unavailable one leaves the classic editor, editable again */}
             <Editor key={page.id + ":" + version + ":" + (live ? (liveReady ? "live" : "wait") : "classic")} page={page}
-              editable={editable && !reloading && !(live && !liveReady)}
+              editable={editable && !reloading && !connecting && !downgraded}
               collab={liveReady ? live : null} onCollabFail={live ? collabFallback : undefined}
               onCollabFilled={() => { filled.current = liveRef.current; }}
               focusOnLoad={!page.title && !page.content.length} toolbarSlot={peek ? "cn-tb-peek" : "cn-tb-main"} outline={!peek}

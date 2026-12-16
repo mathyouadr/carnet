@@ -24,6 +24,8 @@ export type ProviderEvents = {
   reset: (info: { epoch: number; reason: string }) => void;
   closed: (reason: string) => void;
   status: (status: CollabStatus) => void;
+  /** The server refused a write (read link, or the link was downgraded): this client is read-only from now on. */
+  readonly: () => void;
 };
 
 /** The Y.XmlFragment name BlockNote's collaboration examples use by default. */
@@ -81,7 +83,7 @@ export class SseProvider {
   private flushTimer: Timer | null = null;
   private awTimer: Timer | null = null;
   private readonly listeners: Record<keyof ProviderEvents, Set<(...args: any[]) => void>> = {
-    saver: new Set(), reset: new Set(), closed: new Set(), status: new Set(),
+    saver: new Set(), reset: new Set(), closed: new Set(), status: new Set(), readonly: new Set(),
   };
 
   constructor(pageId: string, opts: { name: string; color: string; canWrite: boolean }) {
@@ -113,19 +115,29 @@ export class SseProvider {
   claimInit(): Promise<boolean> {
     if (this.initClaim) return this.initClaim;
     if (!this.canWrite || !this.needsInit || !this.online || !this.clientId) return Promise.resolve(false);
-    this.initClaim = this.sendInit();
-    return this.initClaim;
+    const claim = this.sendInit().then((granted) => {
+      // no answer (network error, stale subscriber): not cached, the next call asks again
+      if (granted === null) {
+        if (this.initClaim === claim) this.initClaim = null;
+        return false;
+      }
+      return granted;
+    });
+    this.initClaim = claim;
+    return claim;
   }
 
-  private async sendInit(): Promise<boolean> {
+  /** The server's answer (true = granted, false = refused) or null when there was none. */
+  private async sendInit(): Promise<boolean | null> {
     try {
       // an empty body: the server's /init route does not read one, and an unread JSON body would corrupt the next request
       const res = await postRaw(`${this.path}/init`, new Uint8Array(0), { "X-Collab-Client": this.clientId });
-      if (!res.ok) return false;
+      if (res.status === 403) return false;          // read link: a real answer, never a grant
+      if (!res.ok) return null;                       // 404 (subscriber gone) or 5xx: ask again later
       const r = await res.json().catch(() => null);
-      return r?.granted === true;
+      return typeof r?.granted === "boolean" ? r.granted : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -310,8 +322,10 @@ export class SseProvider {
 
   /** A downgrade (403 on a write): no more edits from here, and the presence row says "reading" for this client. */
   private setWritable(canWrite: boolean): void {
+    if (this.canWrite === canWrite) return;
     this.canWrite = canWrite;
     this.awareness.setLocalStateField("canWrite", canWrite);
+    if (!canWrite) this.emit("readonly");
   }
 
   private setSaver(isSaver: boolean): void {

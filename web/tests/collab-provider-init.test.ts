@@ -45,11 +45,55 @@ test("a 403 on a write downgrades the provider and its presence state says readi
   const p = new SseProvider("abcd1234", { name: "a", color: "red", canWrite: true });
   (p as any).online = true;
   (p as any).clientId = "c1";
+  let readonlyEvents = 0;
+  p.on("readonly", () => { readonlyEvents++; });
   try {
     assert.equal(p.canWrite, true);
     await (p as any).postUpdate(new Uint8Array([0]));
     assert.equal(p.canWrite, false);
     assert.equal((p.awareness.getLocalState() as any).canWrite, false);
+    assert.equal(readonlyEvents, 1);
+  } finally {
+    p.destroy();
+  }
+});
+
+test("a network error on init is not cached: the next call asks again and can be granted", async () => {
+  let calls = 0;
+  (globalThis as any).fetch = async () => {
+    calls++;
+    if (calls === 1) throw new TypeError("network down");
+    return new Response(JSON.stringify({ granted: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  const p = new SseProvider("abcd1234", { name: "a", color: "red", canWrite: true });
+  (p as any).online = true;
+  (p as any).clientId = "c1";
+  p.needsInit = true;
+  try {
+    assert.equal(await p.claimInit(), false);   // no answer: false for this caller
+    assert.equal(await p.claimInit(), true);    // asked again, granted
+    assert.equal(calls, 2);
+    assert.equal(await p.claimInit(), true);    // the real answer is cached
+    assert.equal(calls, 2);
+  } finally {
+    p.destroy();
+  }
+});
+
+test("a refusal (granted false) is a real answer and is cached", async () => {
+  let calls = 0;
+  (globalThis as any).fetch = async () => {
+    calls++;
+    return new Response(JSON.stringify({ granted: false }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  const p = new SseProvider("abcd1234", { name: "a", color: "red", canWrite: true });
+  (p as any).online = true;
+  (p as any).clientId = "c1";
+  p.needsInit = true;
+  try {
+    assert.equal(await p.claimInit(), false);
+    assert.equal(await p.claimInit(), false);
+    assert.equal(calls, 1);
   } finally {
     p.destroy();
   }

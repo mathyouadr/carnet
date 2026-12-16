@@ -22,6 +22,8 @@ const FR: Record<string, string> = {
   "This page was changed elsewhere: reloaded.": "Cette page a été modifiée ailleurs : rechargée.",
   "This page was changed elsewhere, reloading": "Cette page a été modifiée ailleurs, rechargement",
   "This page is no longer shared": "Cette page n'est plus partagée",
+  "This link is now read-only": "Ce lien est maintenant en lecture seule",
+  "the connection is down": "la connexion est coupée",
   "You": "Vous", "reading": "lecture", "Who is on this page": "Qui est sur cette page",
   "Restore": "Restaurer", "Delete forever": "Supprimer définitivement", "Empty trash": "Vider la corbeille",
   "Trash is empty": "La corbeille est vide", "Pages in the trash are deleted after 30 days.": "Les pages de la corbeille sont supprimées au bout de 30 jours.",
