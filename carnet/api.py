@@ -17,6 +17,10 @@ Databases
   GET    /api/databases/{id}/rows?Prop=value  rows (with their property values), simple equality filters
   POST   /api/databases/{id}/rows            add a row {title, props: {"Name or id": value}, markdown}
   GET    /api/pages/{id}/export.csv
+  Shares (owner, main entry; 409 {"error": "sharing is off"} unless CARNET_SHARE_PORT is set)
+  GET    /api/shares?page_id=                 live shares (never the token)
+  POST   /api/shares {page_id, kind}          create; {share, url} with the token only in the url
+  DELETE /api/shares/{id}                     revoke; closes the guest streams of that share
 Other
   GET    /api/search?q=                      full-text search
   GET    /api/trash ; POST /api/trash/empty
@@ -82,6 +86,9 @@ class API:
         r("POST", "/api/favorites/order", lambda b, q: self.s.reorder_favorites(b.get("ids") or []) or {"ok": True})
         r("GET", "/api/settings", lambda b, q: self.s.settings())
         r("POST", "/api/settings", lambda b, q: self.s.set_settings(b))
+        r("GET", "/api/shares", lambda b, q: {"results": self.s.shares(q.get("page_id") or None)})
+        r("POST", "/api/shares", self.create_share)
+        r("DELETE", f"/api/shares/{ID}", self.revoke_share)
 
     def route(self, method, pattern, fn):
         self.routes.append((method, re.compile("^" + pattern + "$"), fn))
@@ -204,6 +211,19 @@ class API:
 
     def empty_trash(self, b, q):
         return {"ok": True, "deleted": self.s.empty_trash()}
+
+    def create_share(self, b, q):
+        if self.app.c.share_port is None:
+            raise HTTPError(409, "sharing is off")
+        share, token = self.s.create_share(str(b.get("page_id") or ""), str(b.get("kind") or ""))
+        origin = self.app.c.share_origin.rstrip("/")
+        return {"share": share, "url": origin + "/s/" + token}
+
+    def revoke_share(self, b, q, sid):
+        if self.s.revoke_share(sid) is None:
+            raise NotFound(sid)
+        self.app.hub.close_where(lambda sub: sub.share_id == sid, "revoked")
+        return {"ok": True}
 
 
 def _matches(prop, value, wanted: str) -> bool:

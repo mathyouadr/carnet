@@ -174,6 +174,15 @@ class CollabHub:
                 self._close_locked(s, reason)
             return len(targets)
 
+    def get(self, client_id: str) -> Sub | None:
+        """The live subscriber with this id (None once it left or was closed)."""
+        with self._lock:
+            for subs in self._subs.values():
+                for s in subs:
+                    if s.id == client_id:
+                        return s
+            return None
+
     def saver(self, page_id: str) -> str | None:
         with self._lock:
             return self._saver_locked(page_id)

@@ -1,6 +1,7 @@
 """The HTTP server: JSON API, uploaded files, web app, login. Python standard library only."""
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import hmac
@@ -11,6 +12,7 @@ import json
 import logging
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -25,9 +27,11 @@ from pathlib import Path
 from . import __version__, ai, grammar, offline, transfer
 from . import markdown as md
 from .api import API, dumps
+from .collab import CollabHub, Stale
 from .config import Config
 from .mdfolders import MdFolders, parse_spec
-from .store import NotFound, Store
+from .sanitize import clean_blocks
+from .store import Invalid, NotFound, Store
 
 log = logging.getLogger("carnet")
 STATIC = Path(__file__).parent / "static"
@@ -36,6 +40,13 @@ MAX_AI_BODY = 1024 * 1024
 MAX_AI_MARKDOWN = 200_000
 DRAIN_EXTRA = 64 * 1024 * 1024       # a refused body is read this far past its limit so the client sees the 413
 SESSION_DAYS = 90
+SSE_PING = 20                       # seconds without an event before a live stream sends a heartbeat comment
+MAX_COLLAB_UPDATE = 2 * 1024 * 1024
+MAX_AWARENESS = 16 * 1024
+COLLAB_RX = re.compile(r"/api/collab/([a-z0-9]{4,32})((?:/(?:update|awareness|init|compact))?)")
+PAGE_RX = re.compile(r"/api/pages/([a-z0-9]{4,32})")
+MOVE_RX = re.compile(r"/api/pages/[a-z0-9]{4,32}/(?:move|restore)")
+VERSION_RESTORE_RX = re.compile(r"/api/versions/(\d+)/restore")
 SAFE_INLINE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "application/pdf",
                "video/mp4", "video/webm", "video/ogg", "audio/mpeg", "audio/ogg", "audio/wav", "audio/mp4",
                "audio/flac", "audio/x-wav", "text/plain"}
@@ -70,6 +81,7 @@ class App:
     def __init__(self, config: Config, store: Store | None = None):
         self.c = config
         self.store = store or Store(config.db_path, files_dir=config.files_dir)
+        self.hub = CollabHub(self.store)
         self.folders = MdFolders(parse_spec(config.md_folders))
         self.api = API(self.store, self, self.folders)
         # the password is part of the signing key: changing it logs every session out
@@ -450,6 +462,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(404, {"error": "not found"})
                 return self.send(200, "\ufeff" + text, ctype="text/csv; charset=utf-8", headers={
                     "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(title + ".csv")})
+            mc = COLLAB_RX.fullmatch(path)
+            if mc:                                  # before the JSON body is read: the update is raw bytes
+                return self.collab(mc.group(2), mc.group(1), None)
             body = {}
             if method in ("POST", "DELETE"):
                 try:
@@ -458,12 +473,217 @@ class Handler(BaseHTTPRequestHandler):
                     if "too large" in str(e):
                         return self.json(413, {"error": "request body too large"})
                     return self.json(400, {"error": f"invalid body ({e})"})
-            status, out = self.app.api.handle(method, path, query, body)
-            return self.json(status, out)
+            return self._api(method, path, query, body)
 
         if method != "GET":
             return self.json(405, {"error": "method not allowed"})
         return self.page(logged_in=bool(who))
+
+    # ------------------------------------------------------------------ owner API: live-edit rules
+    def _api(self, method, path, query, body):
+        """The main entry's API call. An outside write resets the live document of its page; a collab save (the
+        X-Carnet-Collab header carrying the current epoch) keeps it. Moves, trashes and restores close the guest
+        streams that are no longer in scope."""
+        store, hub = self.app.store, self.app.hub
+        hdr = self.headers.get("X-Carnet-Collab")
+        reset_pid = None
+        page = PAGE_RX.fullmatch(path)
+        try:
+            if method == "POST" and page and ("content" in body or "markdown" in body) \
+                    and store.q1("SELECT 1 FROM pages WHERE id=?", (page.group(1),)) is not None:
+                pid = page.group(1)
+                if hdr is None:
+                    reset_pid = pid
+                else:
+                    if "content" in body:
+                        body["content"] = clean_blocks(body["content"])     # guest text can arrive this way
+                    if hdr.strip() == str(store.collab_epoch(pid)):
+                        body.pop("rev", None)                 # the CRDT already merged it: no conflict check
+                        if hub.maybe_snapshot(pid):
+                            with store.tx():
+                                store._snapshot(store._row(pid))      # the state before this save
+                    else:
+                        reset_pid = pid
+            version = VERSION_RESTORE_RX.fullmatch(path)
+            if method == "POST" and version:
+                row = store.q1("SELECT page_id FROM versions WHERE id=?", (int(version.group(1)),))
+                reset_pid = row["page_id"] if row else None
+        except Invalid as e:
+            return self.json(400, {"error": str(e)})
+        scope = (method == "DELETE" and page is not None) or \
+                (method == "POST" and (MOVE_RX.fullmatch(path) is not None or path == "/api/trash/empty"))
+        status, out = self.app.api.handle(method, path, query, body)
+        if status < 300:
+            if reset_pid:
+                hub.reset(reset_pid, "changed")
+            if scope:
+                self.close_out_of_scope()
+        return self.json(status, out)
+
+    def close_out_of_scope(self):
+        """Close the guest streams whose page left its share (moved out, trashed, deleted) or whose share is gone.
+        The sets are read before the hub lock is taken: the predicate itself only looks them up."""
+        store = self.app.store
+        alive = store.alive_ids()
+        trees = {s["id"]: store.tree_ids(s["page_id"])
+                 for s in store.q("SELECT id, page_id FROM shares WHERE revoked_at IS NULL")}
+
+        def out_of_scope(sub):
+            if sub.share_id is None:
+                return False
+            tree = trees.get(sub.share_id)
+            return tree is None or sub.page_id not in tree or sub.page_id not in alive
+
+        return self.app.hub.close_where(out_of_scope, "scope")
+
+    # ------------------------------------------------------------------ live edit: SSE stream and POST relay
+    def collab(self, path_rest, pid, share):
+        """The collab routes. ``share`` is None on the main entry (the owner) or the share row of the guest's link.
+        The page must be live and in scope; the POSTs then need the subscriber named in X-Collab-Client, which must
+        belong to this page and this share, and be open."""
+        if not self._collab_page_ok(pid, share):
+            return self.json(404, {"error": "not found"})
+        query = {k: v[-1] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
+        if path_rest == "":
+            if self.command != "GET":
+                return self.json(405, {"error": "method not allowed"})
+            return self.collab_stream(pid, share, query)
+        if self.command != "POST":
+            return self.json(405, {"error": "method not allowed"})
+        hub, store = self.app.hub, self.app.store
+        sub = self._collab_sub(pid, share)
+        if sub is None:
+            return self.json(404, {"error": "not found"})
+        if path_rest == "/init":
+            return self.json(200, {"granted": hub.claim_init(sub)})
+        if path_rest == "/awareness":
+            try:
+                data = self.read_raw(MAX_AWARENESS)
+            except ValueError as e:
+                return self.body_error(e)
+            try:
+                hub.post_awareness(sub, data)
+            except PermissionError:
+                return self.json(404, {"error": "not found"})
+            return self.json(204, None)
+        epoch = self._epoch_header()
+        if epoch is None:
+            return self.json(400, {"error": "X-Carnet-Collab: the epoch is expected"})
+        if path_rest == "/update":
+            try:
+                data = self.read_raw(MAX_COLLAB_UPDATE)
+            except ValueError as e:
+                return self.body_error(e)
+            try:
+                seq = hub.post_update(sub, data, epoch)
+            except Stale:
+                return self.json(409, {"error": "stale", "epoch": store.collab_epoch(pid)})
+            except PermissionError:
+                return self.json(403, {"error": "read-only"})
+            return self.json(200, {"seq": seq})
+        if path_rest == "/compact":
+            try:
+                upto = int(query.get("upto", ""))
+            except ValueError:
+                return self.json(400, {"error": "upto: a number is expected"})
+            try:
+                state = self.read_raw(MAX_COLLAB_UPDATE)
+            except ValueError as e:
+                return self.body_error(e)
+            try:
+                hub.compact(sub, upto, state, epoch)
+            except Stale:
+                return self.json(409, {"error": "stale", "epoch": store.collab_epoch(pid)})
+            except PermissionError:
+                return self.json(403, {"error": "read-only"})
+            except ValueError as e:
+                return self.json(400, {"error": str(e)})
+            return self.json(204, None)
+        return self.json(404, {"error": "not found"})
+
+    def _collab_page_ok(self, pid, share) -> bool:
+        """Collab is refused for unknown, trashed, database and Markdown-folder pages, and for pages outside the share."""
+        store = self.app.store
+        row = store.q1("SELECT kind FROM pages WHERE id=?", (pid,))
+        if row is None or row["kind"] == "database" or self.app.folders.has(pid) or store._in_trash(pid):
+            return False
+        return share is None or store.in_tree(share["page_id"], pid)
+
+    def _collab_sub(self, pid, share):
+        """The open subscriber named by X-Collab-Client, if it belongs to this page and this share. Ids are
+        broadcast to every participant, so the id alone is never enough."""
+        sub = self.app.hub.get(self.headers.get("X-Collab-Client") or "")
+        share_id = share["id"] if share else None
+        if sub is None or sub.closed.is_set() or sub.page_id != pid or sub.share_id != share_id:
+            return None
+        return sub
+
+    def _epoch_header(self):
+        try:
+            return int(self.headers.get("X-Carnet-Collab") or "")
+        except ValueError:
+            return None
+
+    def body_error(self, e):
+        if "too large" in str(e):
+            return self.json(413, {"error": "request body too large"})
+        return self.json(400, {"error": f"invalid body ({e})"})
+
+    def collab_stream(self, pid, share, query):
+        """Server-sent events for one subscriber: hello, then the stored updates after ``since``, then live events.
+        Ends on ``closed`` or when the client goes away (the subscriber leaves the hub)."""
+        hub, store = self.app.hub, self.app.store
+        try:
+            since = int(query.get("since") or 0)
+        except ValueError:
+            return self.json(400, {"error": "since: a number is expected"})
+        name = " ".join(str(query.get("name") or "").split())[:64]
+        can_write = share is None or share["kind"] == "edit"
+        sub = hub.join(pid, share["id"] if share else None, can_write, name)
+        try:
+            if sub.needs_snapshot:
+                with store.tx():
+                    store._snapshot(store._row(pid))           # the history floor before a live session
+            self.close_connection = True
+            self.send_response(200)
+            for k, v in (("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-store"),
+                         ("X-Accel-Buffering", "no"), ("X-Content-Type-Options", "nosniff")):
+                self.send_header(k, v)
+            self.end_headers()
+            self._pump(sub, pid, since)
+        except OSError:                                       # the client went away (broken pipe, reset, timeout)
+            pass
+        finally:
+            hub.leave(sub)
+        return None
+
+    def _pump(self, sub, pid, since):
+        def emit(kind, payload):
+            self.wfile.write(f"event: {kind}\ndata: {dumps(payload)}\n\n".encode())
+            self.wfile.flush()
+
+        kind, payload = sub.q.get()                           # the hello is always queued first
+        emit(kind, payload)
+        last = since
+        for seq, data in self.app.store.collab_since(pid, since):
+            emit("update", {"seq": seq, "data": base64.b64encode(data).decode(), "from": None})
+            last = max(last, seq)
+        while True:
+            try:
+                kind, payload = sub.q.get(timeout=SSE_PING)
+            except queue.Empty:
+                self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+                continue
+            if kind == "update":                              # the replay and the queue may overlap
+                if payload["seq"] <= last:
+                    continue
+                last = payload["seq"]
+            elif kind == "reset":                             # the log restarts from seq 1
+                last = 0
+            emit(kind, payload)
+            if kind == "closed":
+                return
 
     # ------------------------------------------------------------------ AI assistant
     def _ai_body(self):

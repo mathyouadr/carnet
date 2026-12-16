@@ -47,6 +47,14 @@ class CollabHubTest(unittest.TestCase):
             out.append(sub.q.get_nowait())
         return out
 
+    def test_get_finds_only_live_subscribers(self):
+        a = self.join()
+        self.assertIs(self.hub.get(a.id), a)
+        self.assertIsNone(self.hub.get("nope"))
+        self.assertIsNone(self.hub.get(""))
+        self.hub.leave(a)
+        self.assertIsNone(self.hub.get(a.id))
+
     def test_hello_is_first_event(self):
         a = self.join()
         kind, payload = a.q.get_nowait()
