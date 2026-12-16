@@ -158,19 +158,22 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
     if (focusOnLoad && editable) setTimeout(() => editor.focus(), 50);
   }, [editor]);  // eslint-disable-line
 
-  // "Restore my copy" in a live session: the copy replaces the session's document; the saver then saves it
+  // A restore (PageView's restoreCopy): the copy's blocks are appended at the end of the document, under the heading
+  // it brings. Nothing already in the page is replaced; a live session syncs the insert as an ordinary edit. Applied
+  // only by the first editor that can take it (ready, editable).
   useEffect(() => {
-    if (!collab) return;
     const f = (e: Event) => {
       const d = (e as CustomEvent<{ pageId: string; blocks?: any[]; applied: boolean }>).detail;
-      if (d.pageId !== page.id || !editable || !readyRef.current || !Array.isArray(d.blocks)) return;
+      if (d.applied || d.pageId !== page.id || !editable || !readyRef.current || !Array.isArray(d.blocks) || !d.blocks.length) return;
       const blocks = sanitize(d.blocks, strict);
-      editor.replaceBlocks(editor.document, (blocks.length ? blocks : [{ type: "paragraph", content: [] }]) as any);
+      if (!blocks.length) return;
+      const doc = editor.document;
+      editor.insertBlocks(blocks as any, doc[doc.length - 1], "after");
       d.applied = true;
     };
     window.addEventListener("carnet:restore-copy", f);
     return () => window.removeEventListener("carnet:restore-copy", f);
-  }, [editor, collab, page.id, strict, editable]);
+  }, [editor, page.id, strict, editable]);
 
   // AI assistant: only when configured, on editable pages that are not Markdown files
   const aiAvailable = !!BOOT.ai?.enabled && !page.readonly && !page.in_trash;

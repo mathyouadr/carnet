@@ -170,6 +170,10 @@ select.cn-input { padding: 0 6px; }
 .cn-page-addons button:hover { background: var(--cn-hover); color: var(--cn-fg-2); }
 .cn-title { display: block; width: 100%; border: 0; outline: none; background: transparent; resize: none; overflow: hidden; font-size: 40px; font-weight: 700; line-height: 1.2; letter-spacing: -.01em; padding: 3px 0; margin: 0 0 8px; font-family: inherit; color: var(--cn-fg); }
 .cn-title::placeholder { color: var(--cn-fg-3); opacity: .6; }
+.cn-copies { display: flex; flex-direction: column; gap: 4px; margin: 0 0 12px; font-size: 13px; color: var(--cn-fg-2); }
+.cn-copy { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: var(--cn-hover, rgba(127,127,127,.08)); }
+.cn-copy span { flex: 1; }
+.cn-copy button { border: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .cn-page.font-serif .cn-title, .cn-page.font-serif .bn-editor { font-family: var(--cn-serif); }
 .cn-page.font-mono .cn-title, .cn-page.font-mono .bn-editor { font-family: var(--cn-mono); }
 .cn-page.small .bn-editor { font-size: 14px; }

@@ -11,6 +11,7 @@ import { Presence } from "../collab/Presence";
 import { colorFor, myName } from "../collab/identity";
 import { mayPostContent } from "../collab/saveGate";
 import { pendingCopy } from "./pendingCopy";
+import { Copy, CopyFields, KeptStore, copyStamp, dropKept, keepCopy as keepKept, readKept, restorePlan } from "./copies";
 import { DatabaseView, announce, useChanged } from "../db/DatabaseView";
 import { PropValue } from "../db/Cell";
 import { AddProperty, PropertyMenu } from "../db/Menus";
@@ -50,22 +51,8 @@ export function usePage(id: string | null) {
   return { page, setPage, error, setError, load, version, setVersion, dirty };
 }
 
-const COPY_KEY = (id: string) => `carnet:copy:${id}`;
-
-/** Unsaved text of a page that the server refused (someone else changed it): kept in the browser, never dropped silently. */
-function keepCopy(id: string, copy: { title?: string; content?: any[] }) {
-  try { localStorage.setItem(COPY_KEY(id), JSON.stringify({ at: new Date().toISOString(), ...copy })); } catch { /* quota: the toast still says so */ }
-}
-
-/** The copy kept for a page in an earlier visit (refresh, navigation), or null. */
-function readCopy(id: string): { title?: string; content?: any[] } | null {
-  try {
-    const raw = localStorage.getItem(COPY_KEY(id));
-    if (!raw) return null;
-    const { at: _at, ...copy } = JSON.parse(raw);
-    return Object.keys(copy).length ? copy : null;
-  } catch { return null; }
-}
+/** the browser's storage for kept copies (null when storage is blocked: the copy is then only in memory) */
+const kstore = (): KeptStore | null => { try { return localStorage; } catch { return null; } };
 
 export function PageView({ pageId, editable, peek }: { pageId: string; editable: boolean; peek?: boolean }) {
   const app = useApp();
@@ -77,12 +64,18 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   const saving = useRef<Promise<void>>(Promise.resolve());   // settles when the save in progress has finished
   // live session (Yjs relay): the provider the editor is bound to (null = classic editor), and the handlers its events call
   const liveRef = useRef<SseProvider | null>(null);
+  const restoreRef = useRef<(copy: Copy) => void>(() => {});
   const resetRef = useRef<(reason: string) => void>(() => {});
   const closedRef = useRef<(reason: string) => void>(() => {});
   const resetKey = useRef("");
   const frozen = useRef<SseProvider | null>(null);   // the session that was reset: its text is never saved
-  const orphanCopy = useRef<{ content?: any[]; title?: string } | null>(null);   // a copy kept by giveUp or a reset, offered after the reload
+  const orphanId = useRef<string | null>(null);   // a copy kept by giveUp or a reset, offered after the reload
   const offeredFor = useRef<string>("");   // page whose stored copy has already been offered in this visit
+  // classic page: a restored copy leaves the list once its save has landed (ids of restores not yet saved)
+  const ackOnSave = useRef<{ pageId: string; id: string }[]>([]);
+  // the kept copies of the page on screen (read from the store when the page changes)
+  const [kept, setKept] = useState<{ pid: string; list: Copy[] }>({ pid: "", list: [] });
+  const keptHere = kept.pid === pageId ? kept.list : [];
   const [reloading, setReloading] = useState(false);  // a reset reload is in progress: the editor is read-only
   const filled = useRef<SseProvider | null>(null);   // the session whose document is filled (its editor is ready)
   const collabOff = useRef<string | null>(null);   // page id whose live session was closed: classic from now on
@@ -92,6 +85,8 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   // refs read by the stable callbacks below (they must not change identity: see the unload effect)
   const pageIdRef = useRef(pageId);
   pageIdRef.current = pageId;
+  const editableRef = useRef(editable);
+  editableRef.current = editable;
   const appRef = useRef(app);
   appRef.current = app;
   const loadRef = useRef(load);
@@ -104,6 +99,16 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
   // Sends what is queued. Resolves true when the queue is drained (nothing pending once the save in progress, if any,
   // has finished), false when something is still waiting (a network retry is scheduled). Callers that must not race a
   // save (a reload, the close path) await it.
+  // A kept copy (see copies.ts): appended to the page's list, shown in the panel when the page is on screen.
+  const keep = (pid: string, fields: CopyFields): Copy => {
+    const list = keepKept(kstore(), pid, fields);
+    if (pid === pageIdRef.current) setKept({ pid, list });
+    return list[0];
+  };
+  const drop = (pid: string, id: string) => {
+    const list = dropKept(kstore(), pid, id);
+    if (pid === pageIdRef.current) setKept({ pid, list });
+  };
   const flush = useCallback(async (): Promise<boolean> => {
     clearTimeout(timer.current);
     if (inFlight.current) { await saving.current; return flush(); }   // one save at a time: wait for it, then send the rest
@@ -123,11 +128,16 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     saving.current = new Promise<void>((r) => { release = r; });
     inFlight.current = true;
     const id = pageIdRef.current;
+    // the restores this save carries: they leave the list once it has landed (see restoreCopy)
+    const acks = ackOnSave.current.splice(0);
+    let landed = false;
     setSaveState("saving");
     try {
       const body: any = { ...p };
       if (p.content !== undefined && !headers) body.rev = rev.current;   // a collab save skips the conflict check
       const res = await api.post<Page>(`/api/pages/${id}`, body, headers);
+      landed = true;
+      for (const a of acks) drop(a.pageId, a.id);
       const newer = pending.current as { content?: any[]; title?: string } | null;   // typed while the request was in flight
       if (pageIdRef.current === id) {
         rev.current = res.rev;
@@ -149,14 +159,13 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
         setSaveState("saved");
       } else if (e.status === 409) {
         // changed elsewhere: keep what we had as a copy, then show the server version
-        const copy = { ...p, ...(pending.current || {}) };
+        const copy = keep(id, { ...p, ...(pending.current || {}) });
         pending.current = null;
         dirty.current = false;
-        keepCopy(id, copy);
         setSaveState("saved");
         offeredFor.current = id;   // the toast below offers it: the reload must not offer it again
         appRef.current.toast(t("This page changed elsewhere. Your last edits are kept as a copy."), {
-          label: t("Restore my copy"), run: () => restoreCopy(copy),
+          label: t("Restore my copy"), run: () => requestRestore(copy),
         });
         await loadRef.current();
       } else if (!e.status || e.status >= 500) {
@@ -166,13 +175,14 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
         timer.current = setTimeout(flush, 4000);
       } else {
         // refused for good (validation, forbidden…): keep a copy and say so, no retry loop
-        keepCopy(pageIdRef.current, { ...p });
+        keep(pageIdRef.current, { ...p });
         pending.current = null;
         dirty.current = false;
         setSaveState("error");
         appRef.current.toast(t("Your changes could not be saved: {msg}").replace("{msg}", String(e.message)));
       }
     } finally {
+      if (!landed) ackOnSave.current.unshift(...acks);   // not saved: the restores wait for the next save
       inFlight.current = false;
       release();
     }
@@ -196,23 +206,23 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     pending.current = null;
     dirty.current = false;
     clearTimeout(timer.current);
-    if (Object.keys(copy).length) {
-      keepCopy(pageIdRef.current, copy);
-      orphanCopy.current = copy;
-    }
+    if (Object.keys(copy).length) orphanId.current = keep(pageIdRef.current, copy).id;
     setError(-1);
   };
-  // after a reload (a give-up's Retry, a reset, a refresh): the kept copy is offered back. The copy in the browser
-  // store is the source of truth; the in-memory one is the same text, offered once.
+  // the kept copies of the page on screen
+  useEffect(() => { setKept({ pid: pageId, list: readKept(kstore(), pageId) }); }, [pageId]);
+  // after a reload (a give-up's Retry, a reset, a refresh): the kept copy is offered back, once per visit. The copy
+  // just kept is offered by its id; otherwise the newest kept copy of the page (not offered yet in this visit).
   useEffect(() => {
     if (!page) return;
-    const mem = orphanCopy.current;
-    orphanCopy.current = null;
-    const copy = mem ?? (offeredFor.current === pageId ? null : readCopy(pageId));
+    const list = readKept(kstore(), pageId);
+    const mem = orphanId.current;
+    orphanId.current = null;
+    const copy = mem ? list.find((c) => c.id === mem) : offeredFor.current === pageId ? undefined : list[0];
     if (!copy) return;
     offeredFor.current = pageId;
     appRef.current.toast(t("This page changed elsewhere. Your last edits are kept as a copy."), {
-      label: t("Restore my copy"), run: () => restoreCopy(copy),
+      label: t("Restore my copy"), run: () => requestRestore(copy),
     });
   }, [version]);  // eslint-disable-line
 
@@ -227,28 +237,49 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     timer.current = setTimeout(flush, delay);
   }, [flush]);
 
-  // show the copy kept after a conflict: reload the server version, then put the copy's text back and save it.
-  // In a live session the document is the Yjs log: the copy replaces it in the editor (its saver then saves it), and
-  // the stored copy stays until the editor has taken it.
-  const restoreCopy = async (copy: { title?: string; content?: any[] }) => {
-    if (liveRef.current) {   // the live editor decides whether it can take the copy (ready, editable)
-      const ev = { pageId: pageIdRef.current, blocks: copy.content, applied: false };
+  // "Restore my copy" / the panel's Restore. Appends, never replaces: the copy's blocks go to the end of the document
+  // under a heading (the editor applies it; a live session syncs it as an ordinary edit), and its title is set through
+  // the normal title save. Only for the page the copy was kept from, and only while that page is open.
+  // Refs only: a toast keeps the closure it was made with.
+  const restoreCopy = (copy: Copy) => {
+    const pid = pageIdRef.current;
+    if (copy.pageId !== pid) { appRef.current.toast(t("Open the page to restore this copy")); return; }
+    if (!editableRef.current) { appRef.current.toast(t("The copy could not be restored yet, try again")); return; }
+    const plan = restorePlan(copy, t("Restored copy — {date}").replace("{date}", copyStamp(copy.savedAt)));
+    if (plan.insert.length) {
+      const ev = { pageId: pid, blocks: plan.insert, applied: false };
       window.dispatchEvent(new CustomEvent("carnet:restore-copy", { detail: ev }));
       if (!ev.applied) { appRef.current.toast(t("The copy could not be restored yet, try again")); return; }
-      try { localStorage.removeItem(COPY_KEY(pageIdRef.current)); } catch { /* ignore */ }
-      if (copy.title !== undefined) {
-        setPage((old) => (old ? { ...old, title: copy.title! } : old));
-        appRef.current.patchTree(pageIdRef.current, { title: copy.title });
-        queue({ title: copy.title }, 300);
-      }
-      return;
     }
-    try { localStorage.removeItem(COPY_KEY(pageIdRef.current)); } catch { /* ignore */ }
-    await loadRef.current();
-    setPage((old) => (old ? { ...old, ...(copy.title !== undefined ? { title: copy.title } : {}), ...(copy.content ? { content: copy.content } : {}) } : old));
-    setVersion((v) => v + 1);
-    queue({ ...copy }, 300);
+    if (plan.title !== undefined) {
+      setPage((old) => (old ? { ...old, title: plan.title! } : old));
+      appRef.current.patchTree(pid, { title: plan.title });
+      queue({ title: plan.title }, 300);
+    }
+    // live: the editor has the copy, so it leaves the list now. Classic: it leaves once its save has landed.
+    if (liveRef.current) drop(pid, copy.id);
+    else ackOnSave.current.push({ pageId: pid, id: copy.id });
   };
+  restoreRef.current = restoreCopy;
+  // A toast's "Restore my copy" outlives the page it was shown on (6 s, across navigation): it does not call a
+  // PageView instance (that one may be unmounted). It asks the page on screen, which refuses a copy of another page.
+  const requestRestore = (copy: Copy) => {
+    const req = { copy, handled: false };
+    window.dispatchEvent(new CustomEvent("carnet:restore-copy-request", { detail: req }));
+    if (!req.handled) appRef.current.toast(t("Open the page to restore this copy"));
+  };
+  // the main view of the page on screen answers the request (a peek is not the page's own view)
+  useEffect(() => {
+    if (peek) return;
+    const f = (e: Event) => {
+      const req = (e as CustomEvent<{ copy: Copy; handled: boolean }>).detail;
+      if (req.copy.pageId !== pageIdRef.current) return;
+      req.handled = true;
+      restoreRef.current(req.copy);
+    };
+    window.addEventListener("carnet:restore-copy-request", f);
+    return () => window.removeEventListener("carnet:restore-copy-request", f);
+  }, [peek]);
 
   // the tab is closing: send what is pending with keepalive (the normal queue would be cut off)
   useEffect(() => {
@@ -288,10 +319,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
     pending.current = title !== undefined ? { title } : null;
     dirty.current = title !== undefined;
     clearTimeout(timer.current);
-    if (dropped) {   // persisted like a 409 copy: a refresh or navigation before the reload lands must not lose it
-      keepCopy(pageIdRef.current, dropped);
-      orphanCopy.current = dropped;
-    }
+    if (dropped) orphanId.current = keep(pageIdRef.current, dropped).id;   // kept like a 409 copy: a refresh before the reload lands must not lose it
     const pid = pageIdRef.current;
     (async () => {
       if (!(await drain())) { giveUp(dropped); return; }   // not even the title could land: keep the text as a copy, error screen
@@ -429,6 +457,17 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
             }
           }} />
         {liveReady && live && <Presence provider={live} />}
+        {keptHere.length > 0 && (
+          <div className="cn-copies">
+            {keptHere.map((c) => (
+              <div key={c.id} className="cn-copy">
+                <span>{t("Kept copy from {date}").replace("{date}", copyStamp(c.savedAt))}</span>
+                {editable && <button type="button" onClick={() => restoreCopy(c)}>{t("Restore")}</button>}
+                <button type="button" onClick={() => drop(pageId, c.id)}>{t("Dismiss")}</button>
+              </div>
+            ))}
+          </div>
+        )}
         {page.readonly && (
           <div className="cn-ro-note">{t("Markdown file, read only")} · <code>{page.source?.folder}{page.source?.path ? " / " + page.source.path : ""}</code></div>
         )}
