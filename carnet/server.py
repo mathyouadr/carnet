@@ -560,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
         The sets are read before the hub lock is taken: the predicate itself only looks them up."""
         store = self.app.store
         alive = store.alive_ids()
-        trees = {s["id"]: store.tree_ids(s["page_id"])
+        trees = {s["id"]: store.tree_ids(s["page_id"]) | store.linked_ids(s["page_id"])
                  for s in store.q("SELECT id, page_id FROM shares WHERE revoked_at IS NULL")}
 
         def out_of_scope(sub):
@@ -649,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
         row = store.q1("SELECT kind FROM pages WHERE id=?", (pid,))
         if row is None or row["kind"] == "database" or self.app.folders.has(pid) or store._in_trash(pid):
             return False
-        return share is None or store.in_tree(share["page_id"], pid)
+        return share is None or store.in_scope(share["page_id"], pid)
 
     def _share_state(self, pid, share):
         """None while the share is live and ``pid`` is in its tree; else the close reason: "revoked" or "scope"."""

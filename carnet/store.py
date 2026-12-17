@@ -561,6 +561,48 @@ class Store:
     def tree_ids(self, root: str) -> set[str]:
         return {root, *self.descendants(root)}
 
+    def linked_ids(self, root: str) -> set[str]:
+        """Read-only extension of a share: what the shared pages *show* from outside the tree, i.e. the database of
+        every ``database`` block (and, for a view block, only the rows that view lets through) with the pages under
+        those rows. A view with a filter we cannot evaluate here shares nothing (fail closed). One level only."""
+        tree = self.tree_ids(root)
+        out: set[str] = set()
+        for pid in tree:
+            r = self.q1("SELECT content FROM pages WHERE id=? AND trashed_at IS NULL", (pid,))
+            if r is None:
+                continue
+            stack = _loads(r["content"], [])
+            while stack:
+                b = stack.pop()
+                if not isinstance(b, dict):
+                    continue
+                stack.extend(b.get("children") or [])
+                if b.get("type") != "database":
+                    continue
+                props = b.get("props") or {}
+                db_id, view_id = props.get("pageId"), props.get("viewId")
+                if not isinstance(db_id, str) or db_id in tree:
+                    continue
+                db = self.q1("SELECT * FROM pages WHERE id=? AND kind='database' AND trashed_at IS NULL", (db_id,))
+                if db is None or self._in_trash(db_id):
+                    continue
+                rows = self.rows(db_id)
+                if view_id:
+                    view = next((v for v in _loads(db["views"], []) if isinstance(v, dict) and v.get("id") == view_id), None)
+                    if view is None:
+                        continue
+                    schema = self.schema_of(db)
+                    rows = [x for x in rows if _view_passes(view, schema, x)]
+                out.add(db_id)
+                for x in rows:
+                    out.add(x["id"])
+                    out.update(self.descendants(x["id"], live=True))
+        return out - tree
+
+    def in_scope(self, root: str, pid: str) -> bool:
+        """Readable through the share: in its tree, or shown by a linked database of the tree."""
+        return self.in_tree(root, pid) or pid in self.linked_ids(root)
+
     @staticmethod
     def _share_out(r) -> dict:
         return {k: r[k] for k in r.keys() if k != "token_hash"}
@@ -1027,3 +1069,29 @@ class _Tx:
         finally:
             self.s.lock.release()
         return False
+
+
+def _view_passes(view: dict, schema: dict, row: dict):
+    """Server-side twin of the web ``matchFilter`` for the simple rules (select ``is`` / ``is_not``, multi-select
+    ``contains``, checkbox). Returns a callable-friendly bool; raises nothing. Unknown rules make the row *not* pass."""
+    filters = [f for f in (view.get("filters") or []) if isinstance(f, dict)]
+    if not filters:
+        return True
+    props = {p["id"]: p for p in schema.get("properties", [])}
+    def one(f) -> bool:
+        p = props.get(f.get("prop"))
+        want, op = f.get("value"), f.get("op")
+        if p is None or p.get("type") not in ("select", "status", "multi_select", "checkbox"):
+            return False
+        v = (row.get("props") or {}).get(p["id"])
+        t = p["type"]
+        if t == "checkbox":
+            return bool(v) if op == "checked" else (not v) if op == "unchecked" else False
+        if want in (None, ""):
+            return True
+        if t == "multi_select":
+            has = want in (v if isinstance(v, list) else [])
+            return has if op == "contains" else (not has) if op == "not_contains" else False
+        return (v == want) if op == "is" else (v != want) if op == "is_not" else False
+    res = [one(f) for f in filters]
+    return any(res) if view.get("filter_mode") == "or" else all(res)

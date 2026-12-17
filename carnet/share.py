@@ -241,15 +241,19 @@ class ShareAPI:
     # ------------------------------------------------------------------ scope
     def ids(self) -> set[str]:
         if self._ids is None:
-            self._ids = self.s.tree_ids(self.root)
+            self._ids = self.s.tree_ids(self.root) | self.s.linked_ids(self.root)
         return self._ids
+
+    def tree(self) -> set[str]:
+        """Only the pages really under the shared page (writable with an edit link)."""
+        return self.s.tree_ids(self.root)
 
     def guard(self, pid, write: bool = False, trashed: bool = False) -> None:
         """The one scope check of the share entry. The page must exist, be in the shared tree and, unless
         ``trashed``, not be in the trash. A write needs an edit link. Unknown or outside: 404. A read link asking
         for a write on a page in the tree: 403."""
         if not isinstance(pid, str) or not pid or self.app.folders.has(pid) \
-                or self.s.q1("SELECT 1 FROM pages WHERE id=?", (pid,)) is None or not self.s.in_tree(self.root, pid):
+                or self.s.q1("SELECT 1 FROM pages WHERE id=?", (pid,)) is None or not (self.s.in_tree(self.root, pid) or (not write and pid in self.ids())):
             raise Refuse(404, "not found")
         if not trashed and self.s._in_trash(pid):
             raise Refuse(404, "not found")
@@ -535,7 +539,7 @@ class ShareAPI:
 
     def quota_used(self) -> int:
         """Bytes stored for files of pages in this tree (the share's quota), summed over the tree's files only."""
-        ids = list(self.ids())
+        ids = list(self.tree())
         total = 0
         for i in range(0, len(ids), 500):
             chunk = ids[i:i + 500]
@@ -546,7 +550,7 @@ class ShareAPI:
 
     # ------------------------------------------------------------------ reads
     def bootstrap(self, q, b):
-        ids = self.ids()
+        ids = self.tree()
         tree = [self._tidy(p, ids) for p in self.s.tree() if p["id"] in ids]
         return 200, {"info": self.guest_info(), "settings": {}, "tree": tree}
 
