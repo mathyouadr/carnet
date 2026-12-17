@@ -1,2 +1,2 @@
 """Carnet: a self-hosted, Notion-style notes app (blocks, nested pages, databases)."""
-__version__ = "1.1.0"
+__version__ = "1.2.0"

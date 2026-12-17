@@ -771,7 +771,7 @@ class ShareHandler(srv.Handler):
     def _route(self, method, token, share, rest, query, ip):
         if method == "GET":
             if rest == "/" or PAGE_ROUTE.fullmatch(rest):
-                return self.page_html(token, share)
+                return self.page_html(token, share, rest)
             if rest.startswith("/assets/") or rest in ("/favicon.svg", "/icon.svg"):
                 return self.static(rest)
             if FILE_ROUTE.fullmatch(rest):
@@ -861,7 +861,50 @@ class ShareHandler(srv.Handler):
         return data
 
     # ------------------------------------------------------------------ the guest page
-    def page_html(self, token, share):
+    COVER_IMG = re.compile(r"/files/([A-Za-z0-9]{1,64})/[^/]+\.(?:png|jpe?g|webp|gif)", re.I)
+
+    def preview_tags(self, token, share, rest) -> tuple[str, str]:
+        """(title, <meta> tags) for link unfurling (Discord, iMessage, WhatsApp, Slack, X...). Built from the page
+        the link opens, through the guest view, so it only ever shows what that guest could read anyway."""
+        c = self.app.c
+        m = PAGE_ROUTE.fullmatch(rest)
+        pid = rest.split("/")[2] if m else share["page_id"]
+        title, desc, image = c.title, "", None
+        try:
+            api = ShareAPI(self, share)
+            api.guard(pid)
+            page = api.view(self.app.store.page(pid))
+            title = (page.get("title") or "").strip() or "Untitled"
+            icon = (page.get("icon") or "").strip()
+            if icon and len(icon) <= 8 and not icon.startswith(("/", "http")):
+                title = f"{icon} {title}"
+            if page.get("kind") != "database":
+                desc = " ".join(md.to_text(page.get("content") or []).split())[:200]
+            cm = self.COVER_IMG.fullmatch(page.get("cover") or "")
+            if cm:
+                row = self.app.store.q1("SELECT page_id FROM files WHERE id=?", (cm.group(1),))
+                if row is not None and row["page_id"] is not None:
+                    api.guard(row["page_id"])
+                    image = page["cover"]
+        except (Refuse, Invalid, KeyError, LookupError):
+            pass
+        origin = c.share_origin.rstrip("/") or f"http://{self.headers.get('Host', 'localhost')}"
+        base = f"{origin}/s/{token}"
+        if not desc:
+            desc = ("Open this page to read and edit it together." if share["kind"] == "edit"
+                    else "Open this page to read it.")
+        img = base + (image or "/assets/og.png")
+        tags = {"og:type": "website", "og:site_name": c.title, "og:title": title, "og:description": desc,
+                "og:url": base + (rest if m else "/"), "og:image": img,
+                "twitter:card": "summary_large_image", "twitter:title": title, "twitter:description": desc,
+                "twitter:image": img}
+        if not image:
+            tags.update({"og:image:width": "1200", "og:image:height": "630", "og:image:type": "image/png"})
+        out = "\n".join(f'<meta {"name" if k.startswith("twitter") else "property"}="{k}" content="{html.escape(v, quote=True)}">'
+                        for k, v in tags.items())
+        return title, out + f'\n<meta name="description" content="{html.escape(desc, quote=True)}">'
+
+    def page_html(self, token, share, rest="/"):
         """The web app, booted in guest mode. No host skin (EXTRA_HEAD / EXTRA_BODY) ever reaches a guest."""
         idx = srv.STATIC / "index.html"
         if not idx.is_file():
@@ -873,10 +916,11 @@ class ShareHandler(srv.Handler):
                 "loggedIn": True, "version": __version__, "title": c.title, "lang": c.lang, "theme": c.theme,
                 "maxUploadMb": c.share_max_upload_mb}
         raw = idx.read_text(encoding="utf-8")
+        ptitle, meta = self.preview_tags(token, share, rest)
         raw = (raw.replace("<!--BASE-->", f'<base href="{html.escape(base)}/">')
-                  .replace("{{TITLE}}", html.escape(c.title))
+                  .replace("{{TITLE}}", html.escape(ptitle))
                   .replace("{{BOOT}}", json.dumps(boot).replace("<", "\\u003c"))
-                  .replace("<!--EXTRA_HEAD-->", "")
+                  .replace("<!--EXTRA_HEAD-->", meta)
                   .replace("<!--EXTRA_BODY-->", ""))
         nonce = secrets.token_urlsafe(18)
         raw = re.sub(r"<script\b", f'<script nonce="{nonce}"', raw)

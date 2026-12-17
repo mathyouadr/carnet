@@ -806,3 +806,46 @@ class StreamRevokeRaceTests(ShareCase):
         st, body = self._race(self.child, self.edit_tok, move_out)
         self.assertIn("event: closed", body)
         self.assertIn('"reason":"scope"', body)
+
+
+class LinkPreviewTests(ShareCase):
+    """Open Graph / Twitter tags for link unfurling: only what the link itself shows."""
+
+    def meta(self, tok, path="/"):
+        st, _, body = self.sreq("GET", f"/s/{tok}{path}")
+        self.assertEqual(st, 200)
+        return body.decode()
+
+    def test_root_page_has_title_description_and_image(self):
+        self.store.update(self.root, {"icon": "📘", "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": "Réseau <b>OSPF</b> & cours", "styles": {}}]}]})
+        t = self.meta(self.read_tok)
+        self.assertIn('<meta property="og:title" content="📘 Root">', t)
+        self.assertIn("<title>📘 Root</title>", t)
+        self.assertIn("Réseau &lt;b&gt;OSPF&lt;/b&gt; &amp; cours", t)
+        self.assertIn(f'property="og:image" content="http://127.0.0.1:{self.sport}/s/{self.read_tok}/assets/og.png"', t)
+        self.assertIn('name="twitter:card" content="summary_large_image"', t)
+
+    def test_child_page_url_uses_the_child(self):
+        t = self.meta(self.edit_tok, f"/p/{self.child}")
+        self.assertIn('og:title" content="Child"', t)
+        self.assertIn("read and edit it together", t)
+
+    def test_outside_page_leaks_nothing(self):
+        t = self.meta(self.read_tok, f"/p/{self.outside}")
+        self.assertNotIn("Outside", t)
+        self.assertIn('og:title" content="Carnet"', t)
+
+    def test_trashed_or_unknown_page_leaks_nothing(self):
+        t = self.meta(self.read_tok, "/p/zzzzzzzz")
+        self.assertIn('og:title" content="Carnet"', t)
+
+    def test_origin_comes_from_config_when_set(self):
+        self.app.c.share_origin = "https://share.example.org:8443"
+        t = self.meta(self.read_tok)
+        self.assertIn(f'og:image" content="https://share.example.org:8443/s/{self.read_tok}/assets/og.png"', t)
+
+    def test_title_is_escaped(self):
+        self.store.update(self.root, {"title": '"><script>x</script>'})
+        t = self.meta(self.read_tok)
+        self.assertNotIn("<script>x", t)
