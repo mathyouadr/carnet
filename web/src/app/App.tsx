@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Menu as MenuIcon, ArrowLeft, Check, ChevronsRight, FileText, Star, MoreHorizontal, Pencil, BookOpen, Copy, CornerUpRight, Trash2, History,
-  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type, SpellCheck, ListChecks, Wand2,
+  FileDown, Printer, Lock, Unlock, LayoutTemplate, MoveHorizontal, CaseSensitive, Link2, X, Maximize2, RotateCcw, Type, SpellCheck, ListChecks, Wand2, Share2,
 } from "lucide-react";
 import { SharePopover } from "./SharePopover";
 import { SharesPage } from "./SharesPage";
@@ -131,7 +131,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
           </div>
           )
           )}
-          {BOOT.share && !IS_GUEST && !page.readonly && !page.is_template && (
+          {BOOT.share && !IS_GUEST && !app.mobile && !page.readonly && !page.is_template && (
             <button type="button" className={`cn-share-btn ${shareAt ? "open" : ""}`} onClick={(e) => setShareAt(e.currentTarget)}>{t("Share")}</button>
           )}
           {shareAt && page && <SharePopover page={page} anchor={shareAt} onClose={() => setShareAt(null)} />}
@@ -159,6 +159,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
             ))}
           </div>
           </>}
+          {app.mobile && BOOT.share && !IS_GUEST && !page.is_template && <MenuItem icon={<Share2 size={15} />} onClick={() => { setShareAt(menu); setMenu(null); }}>{t("Share")}</MenuItem>}
           {app.mobile && CAPS.favorites && <MenuItem icon={<Star size={15} fill={s?.favorite ? "currentColor" : "none"} />} onClick={async () => { setMenu(null); try { await api.post(`/api/pages/${page.id}`, { favorite: !s?.favorite }); await app.refresh(); } catch (e) { fail(e); } }}>{s?.favorite ? t("Remove from favorites") : t("Add to favorites")}</MenuItem>}
           {!IS_GUEST && <MenuItem icon={<Type size={15} />} right={<input type="checkbox" readOnly checked={!!opt.small_text} />} onClick={() => setOpt({ small_text: !opt.small_text })}>{t("Small text")}</MenuItem>}
           {!IS_GUEST && <MenuItem icon={<MoveHorizontal size={15} />} right={<input type="checkbox" readOnly checked={opt.full_width !== false} />} onClick={() => setOpt({ full_width: opt.full_width === false })}>{t("Full width")}</MenuItem>}
