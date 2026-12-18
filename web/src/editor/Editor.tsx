@@ -30,6 +30,7 @@ import { BlockMenu, BlocksMenu, SelectionMenu } from "./BlockMenu";
 import { BlockSelectLayer, useBlockSelect } from "./blockSelect";
 import { PageMenu } from "../app/PageMenu";
 import { useTheme } from "../app/theme";
+import { releaseSelectionGuard } from "../app/perfGuards";
 import type { SseProvider } from "../collab/provider";
 import { colorFor, myName } from "../collab/identity";
 
@@ -178,6 +179,13 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
   useEffect(() => {
     if (focusOnLoad && editable) setTimeout(() => editor.focus(), 50);
   }, [editor]);  // eslint-disable-line
+
+  // the view is taken while it is alive: at unmount BlockNote has already torn it down (perfGuards.ts)
+  useEffect(() => {
+    let view: any = null;
+    try { view = editor.prosemirrorView; } catch { /* not mounted */ }
+    return () => releaseSelectionGuard(view);
+  }, [editor]);
 
   // A restore (PageView's restoreCopy): the copy's blocks are appended at the end of the document, under the heading
   // it brings. Nothing already in the page is replaced; a live session syncs the insert as an ordinary edit. Applied

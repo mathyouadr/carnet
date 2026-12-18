@@ -52,6 +52,30 @@ SAFE_INLINE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif
                "video/mp4", "video/webm", "video/ogg", "audio/mpeg", "audio/ogg", "audio/wav", "audio/mp4",
                "audio/flac", "audio/x-wav", "text/plain"}
 
+# Static files never change for a given (path, mtime, size): their gzip form is made once. Compressing the main
+# bundle (2 MB) took ~80 ms of CPU on every request. Bounded: past the cap the cache starts over.
+GZ_CACHE_MAX = 64 * 1024 * 1024
+_gz_cache: dict = {}
+_gz_size = 0
+_gz_lock = threading.Lock()
+
+
+def gzip_cached(key, body: bytes) -> bytes:
+    global _gz_size
+    with _gz_lock:
+        hit = _gz_cache.get(key)
+    if hit is not None:
+        return hit
+    out = gzip.compress(body, 6)
+    with _gz_lock:
+        if _gz_size + len(out) > GZ_CACHE_MAX:
+            _gz_cache.clear()
+            _gz_size = 0
+        if key not in _gz_cache:
+            _gz_cache[key] = out
+            _gz_size += len(out)
+    return out
+
 
 def parse_range(header: str, size: int):
     """One byte range of a Range header: (start, end) inclusive, False when it can't be satisfied (416), or None
@@ -181,14 +205,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.headers["X-Forwarded-For"].split(",")[-1].strip()
         return self.client_address[0]
 
-    def send(self, status, body=b"", ctype="application/json; charset=utf-8", headers=None, cache="no-store"):
+    def send(self, status, body=b"", ctype="application/json; charset=utf-8", headers=None, cache="no-store",
+             gz_key=None):
         if isinstance(body, str):
             body = body.encode()
         gz = (len(body) > 1400 and "gzip" in (self.headers.get("Accept-Encoding") or "")
               and ctype.split(";")[0] in ("application/json", "text/html", "text/css", "application/javascript",
                                           "text/javascript", "image/svg+xml", "text/markdown", "text/csv"))
         if gz:
-            body = gzip.compress(body, 6)
+            body = gzip_cached(gz_key, body) if gz_key else gzip.compress(body, 6)
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -1095,7 +1120,8 @@ class Handler(BaseHTTPRequestHandler):
         if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
             ctype += "; charset=utf-8"
         cache = "public, max-age=31536000, immutable" if path.startswith("/assets/") else "no-cache"
-        self.send(200, f.read_bytes(), ctype=ctype, cache=cache)
+        st = f.stat()
+        self.send(200, f.read_bytes(), ctype=ctype, cache=cache, gz_key=(str(f), st.st_mtime_ns, st.st_size))
 
     def session_cookie(self, value, max_age):
         c = self.app.c

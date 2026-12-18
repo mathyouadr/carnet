@@ -1,4 +1,5 @@
 // API client. Every path is relative to the app base (<base href> is injected by the server).
+import { sharedGet, type InflightTable } from "./inflight";
 export const BOOT: {
   base: string; protected: boolean; loggedIn: boolean; version: string; title: string; lang: string;
   theme: string; maxUploadMb: number; ai?: { enabled: boolean; name: string; models?: string[] }; grammar?: boolean;
@@ -35,8 +36,14 @@ function setCacheState(offline: boolean, at?: number) {
 // Writes go out one at a time, in order: a new select option must reach the server before the row using it.
 let queue: Promise<unknown> = Promise.resolve();
 
+// Identical GETs in flight at the same time share one request (opening a page asked for the bootstrap and the page
+// twice: the top bar and the page view each fetch it). Each caller gets its own copy of the answer. A write clears
+// the table: a GET issued after a write never takes an answer that may predate it.
+const inflight: InflightTable = new Map();
+
 function call<T = any>(method: string, path: string, body?: any, headers?: Record<string, string>): Promise<T> {
-  if (method === "GET") return send<T>(method, path, body, headers);
+  if (method === "GET") return headers ? send<T>(method, path, body, headers) : sharedGet<T>(path, () => send<T>(method, path, body), inflight);
+  inflight.clear();
   const p = queue.then(() => send<T>(method, path, body, headers));
   queue = p.catch(() => undefined);
   return p;
