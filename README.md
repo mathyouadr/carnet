@@ -118,6 +118,8 @@ git clone https://github.com/mathyouadr/carnet.git && cd carnet
 CARNET_PASSWORD=your-password python3 -m carnet
 ```
 
+By default it listens on `127.0.0.1:8044` only. Add `CARNET_HOST=0.0.0.0` to reach it from other devices.
+
 To keep it running, see [`deploy/carnet.service`](deploy/carnet.service) (systemd) and [`deploy/nginx.conf`](deploy/nginx.conf) (HTTPS reverse proxy).
 
 ### Desktop app (Windows and Linux)

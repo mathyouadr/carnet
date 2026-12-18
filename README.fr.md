@@ -30,7 +30,7 @@ cp .env.example .env          # choisissez un mot de passe (CARNET_PASSWORD), CA
 docker compose up -d
 ```
 
-Ouvrez **http://votre-serveur:8044**. Sans Docker : `(cd web && npm ci && npm run build)` puis `python3 -m carnet` (Python 3.10+, aucune dépendance côté serveur).
+Ouvrez **http://votre-serveur:8044**. Sans Docker : `(cd web && npm ci && npm run build)` puis `python3 -m carnet` (Python 3.10+, aucune dépendance côté serveur). Par défaut il n'écoute que sur `127.0.0.1:8044` : ajoutez `CARNET_HOST=0.0.0.0` pour l'ouvrir aux autres appareils.
 
 **Appli de bureau (Windows et Linux)** : [`desktop/`](desktop/) contient une petite appli native (Tauri) qui ouvre Carnet dans sa propre fenêtre. Téléchargez-la dans les [releases](https://github.com/mathyouadr/carnet/releases) (`desktop-v*`) : `.exe` pour Windows (environ 3 Mo, sans droits administrateur), `.AppImage` ou `.deb` pour Linux. Elle **se met à jour toute seule** depuis GitHub (paquets signés, choix *Redémarrer / Plus tard*).
 
