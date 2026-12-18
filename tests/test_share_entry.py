@@ -811,6 +811,19 @@ class StreamRevokeRaceTests(ShareCase):
 class LinkPreviewTests(ShareCase):
     """Open Graph / Twitter tags for link unfurling: only what the link itself shows."""
 
+    def setUp(self):
+        super().setUp()
+        import carnet.server as server
+        if not (server.STATIC / "index.html").is_file():  # CI runs the tests without building the web app
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            (Path(tmp.name) / "index.html").write_text(
+                "<!doctype html><html><head><!--BASE--><title>{{TITLE}}</title><!--EXTRA_HEAD--></head>"
+                "<body><script>window.BOOT={{BOOT}}</script><!--EXTRA_BODY--></body></html>", encoding="utf-8")
+            patcher = mock.patch.object(server, "STATIC", Path(tmp.name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def meta(self, tok, path="/"):
         st, _, body = self.sreq("GET", f"/s/{tok}{path}")
         self.assertEqual(st, 200)
