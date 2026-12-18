@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { combineByGroup, filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from "@blocknote/core";
 import { fr as bnFr, en as bnEn } from "@blocknote/core/locales";
 import { BlockNoteView } from "@blocknote/mantine";
@@ -31,6 +31,7 @@ import { BlockSelectLayer, useBlockSelect } from "./blockSelect";
 import { PageMenu } from "../app/PageMenu";
 import { useTheme } from "../app/theme";
 import { releaseSelectionGuard } from "../app/perfGuards";
+import { rememberHeights } from "./StaticPage";
 import type { SseProvider } from "../collab/provider";
 import { colorFor, myName } from "../collab/identity";
 
@@ -186,6 +187,17 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
     try { view = editor.prosemirrorView; } catch { /* not mounted */ }
     return () => releaseSelectionGuard(view);
   }, [editor]);
+
+  // the heights of the heavy blocks (inline databases…), for the next opening's preview (StaticPage.tsx).
+  // A layout effect: its cleanup runs while the editor is still in the page, so leaving the page measures it.
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const el = host.current;
+    let settled = false;   // a page left before its databases have loaded keeps the heights already known
+    const save = () => { if (el?.isConnected) rememberHeights(el); };
+    const a = setTimeout(() => { settled = true; save(); }, 1500), b = setTimeout(save, 6000);
+    return () => { clearTimeout(a); clearTimeout(b); if (settled) save(); };
+  }, [ready, editor]);
 
   // A restore (PageView's restoreCopy): the copy's blocks are appended at the end of the document, under the heading
   // it brings. Nothing already in the page is replaced; a live session syncs the insert as an ordinary edit. Applied

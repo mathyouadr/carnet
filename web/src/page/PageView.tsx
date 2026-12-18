@@ -6,6 +6,7 @@ import { relTime, t } from "../i18n";
 import { Popover } from "../ui/Popover";
 import { CoverPicker, coverStyle, EmojiPicker, GRADIENTS } from "../ui/Pickers";
 import { Editor } from "../editor/Editor";
+import { StaticPage } from "../editor/StaticPage";
 import { SseProvider } from "../collab/provider";
 import { Presence } from "../collab/Presence";
 import { colorFor, myName } from "../collab/identity";
@@ -484,14 +485,14 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
           <DatabaseView dbId={page.id} initial={page} readOnly={!editable} />
         ) : (
           <div data-page={page.id}>
-            {/* connecting: the classic content is shown read-only (no blank page); a live session takes over when ready,
-                and an unavailable one leaves the classic editor, editable again */}
-            <Editor key={page.id + ":" + version + ":" + (live ? (liveReady ? "live" : "wait") : "classic")} page={page}
+            {/* connecting: a light read-only rendering of the page JSON (no blank page, and no second full editor);
+                the live editor takes over when the session is ready, the classic one when it is unavailable */}
+            {connecting && !downgraded ? <StaticPage content={page.content} /> : <Editor key={page.id + ":" + version + ":" + (live ? (liveReady ? "live" : "wait") : "classic")} page={page}
               editable={editable && !reloading && !connecting && !downgraded}
               collab={liveReady ? live : null} onCollabFail={live ? collabFallback : undefined}
               onCollabFilled={() => { filled.current = liveRef.current; }}
               focusOnLoad={!page.title && !page.content.length} toolbarSlot={peek ? "cn-tb-peek" : "cn-tb-main"} outline={!peek}
-              onChange={(blocks) => { if (!liveRef.current || liveRef.current.isSaver) queue({ content: blocks }); }} />
+              onChange={(blocks) => { if (!liveRef.current || liveRef.current.isSaver) queue({ content: blocks }); }} />}
           </div>
         )}
         {loose.length > 0 && (

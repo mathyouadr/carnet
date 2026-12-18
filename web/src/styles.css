@@ -1034,3 +1034,7 @@ html[data-theme="dark"] .cn-editor [data-content-type="heading"][data-text-color
 .cn-shares-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .cn-shares-table th, .cn-shares-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--cn-line); }
 .cn-node-shared { flex-shrink: 0; margin-left: 4px; opacity: .6; }
+
+/* read-only preview while the live session connects (StaticPage.tsx) */
+.cn-static .cn-preview-ph { border-radius: 6px; background: var(--cn-hover, rgba(127,127,127,.08)); }
+.cn-static [data-open] { cursor: pointer; }
