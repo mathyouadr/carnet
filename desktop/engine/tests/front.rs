@@ -494,6 +494,52 @@ fn markdown_needs_the_server_and_converts_through_it() {
 }
 
 #[test]
+fn export_from_server_then_send_back() {
+    let fake = fake_server();
+    let target = tmp("export");
+    let f = start(Some(fake.url()), vec![], true, None);
+    let (port, tok) = parts(&f);
+    let r = post(port, &tok, "/api/local/export", &json!({ "page_id": SRV_ROOT, "path": target.to_string_lossy() }));
+    assert_eq!(r.status, 200, "{:?}", String::from_utf8_lossy(&r.body));
+    let root = r.json()["root"].as_str().unwrap().to_string();
+    assert_ne!(root, SRV_ROOT, "the copy gets its own ids");
+    // the copy is a local page now, with its sub-page, database and row under it
+    let page = get(port, &tok, &format!("/api/pages/{root}")).json();
+    assert_eq!(page["title"], "Server");
+    assert_eq!(page["parent_id"], Value::Null);
+    // the picture's file moved with it, and the link points to the copy's sub-page
+    let img = page["content"][0]["url"].as_str().unwrap().to_string();
+    assert!(img.starts_with("/files/") && !img.contains(SRV_FILE), "{img}");
+    let fetched = get(port, &tok, &img);
+    assert_eq!(fetched.body, b"PNGDATA");
+    let child_new = page["content"][1]["pageId"].as_str().unwrap().to_string();
+    assert_ne!(child_new, SRV_CHILD);
+    assert_eq!(get(port, &tok, &format!("/api/pages/{child_new}")).json()["parent_id"], root.as_str());
+    // send it back: new pages, remapped references, the file uploaded again
+    let key = get(port, &tok, "/api/local/recents").json()["results"][0]["key"].as_str().unwrap().to_string();
+    let sent = post(port, &tok, "/api/local/send", &json!({ "key": key })).json();
+    let new_root = sent["root"].as_str().unwrap().to_string();
+    let creates: Vec<Value> = fake.seen.lock().unwrap().iter().filter(|s| s.method == "POST" && s.path == "/notes/api/pages")
+        .map(|s| serde_json::from_str(&s.body).unwrap()).collect();
+    assert!(creates.len() >= 4, "root, child, db, row: {}", creates.len());
+    assert!(creates[0]["parent_id"].is_null());
+    assert!(fake.last("POST", "/notes/api/files").is_some(), "the picture is uploaded");
+    let updates: Vec<Value> = fake.seen.lock().unwrap().iter().filter(|s| s.method == "POST" && s.path.starts_with("/notes/api/pages/newpage"))
+        .map(|s| serde_json::from_str(&s.body).unwrap_or(Value::Null)).collect();
+    let root_update = updates.iter().find(|u| u["content"][1]["pageId"].is_string()).expect("root content rewritten");
+    let link = root_update["content"][1]["pageId"].as_str().unwrap();
+    assert!(link.starts_with("newpage") && link != SRV_CHILD, "{link}");
+    assert!(root_update["content"][0]["url"].as_str().unwrap().contains("/files/newfile"), "{root_update}");
+    assert!(!new_root.is_empty() && new_root.starts_with("newpage"));
+    // sending twice makes a second copy
+    let _ = post(port, &tok, "/api/local/send", &json!({ "key": key }));
+    let roots = fake.seen.lock().unwrap().iter().filter(|s| s.method == "POST" && s.path == "/notes/api/pages" && s.body.contains("\"parent_id\":null")).count();
+    assert_eq!(roots, 2);
+    f.shutdown();
+    let _ = std::fs::remove_file(target);
+}
+
+#[test]
 fn upload_streams_to_the_engine() {
     let (path, root, _, _) = make_file("upload");
     let f = start(None, vec![path], false, None);
