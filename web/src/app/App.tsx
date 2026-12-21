@@ -19,6 +19,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { TabBar } from "./Tabs";
 import { getSpellAuto, setSpellAuto } from "../editor/Grammar";
 import { guestCaps } from "./guest";
+import { featureAvailable, isLocalSource, LocalFeature } from "./localFiles";
 
 const IS_GUEST = !!BOOT.guest;
 const CAPS = guestCaps(BOOT);
@@ -87,6 +88,8 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
   const [move, setMove] = useState(false);
   const [shareAt, setShareAt] = useState<HTMLElement | null>(null);
   const s = page ? app.byId.get(page.id) : undefined;
+  // AI, grammar, share and Markdown need the server: on a local page they are hidden when there is none
+  const ok = (f: LocalFeature) => featureAvailable(f, s?.source ?? page?.source, app.local);
   const crumbs = page?.path || [];
   const opt = page?.options || {};
   const fail = (e: any) => app.toast(t("Your changes could not be saved: {msg}").replace("{msg}", String(e?.message || e)));
@@ -118,7 +121,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
         <>
           <span className={`cn-save ${save}`}>{save === "saving" ? t("Saving…") : save === "error" ? t("Offline: changes kept, retrying…") : save === "saved" ? t("Saved") : !app.mobile ? `${t("Edited")} ${relTime(s?.updated_at || page.updated_at)}` : ""}</span>
           {page.readonly ? (
-            <span className="cn-ro-badge" title={page.source?.path || ""}><FileText size={14} /> <span>{t("Markdown file · read only")}</span></span>
+            <span className="cn-ro-badge" title={typeof page.source === "object" ? page.source.path : ""}><FileText size={14} /> <span>{t("Markdown file · read only")}</span></span>
           ) : !CAPS.edit ? null : (
           app.mobile ? (
             <button type="button" className={`cn-mode-toggle ${mode === "edit" ? "on" : ""}`} onClick={() => setMode(mode === "edit" ? "read" : "edit")}>
@@ -131,7 +134,7 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
           </div>
           )
           )}
-          {BOOT.share && !IS_GUEST && !app.mobile && !page.readonly && !page.is_template && (
+          {BOOT.share && ok("share") && !IS_GUEST && !app.mobile && !page.readonly && !page.is_template && (
             <button type="button" className={`cn-share-btn ${shareAt ? "open" : ""}`} onClick={(e) => setShareAt(e.currentTarget)}>{t("Share")}</button>
           )}
           {shareAt && page && <SharePopover page={page} anchor={shareAt} onClose={() => setShareAt(null)} />}
@@ -159,28 +162,28 @@ function Topbar({ mode, setMode, page, onRestored }: { mode: "edit" | "read"; se
             ))}
           </div>
           </>}
-          {app.mobile && BOOT.share && !IS_GUEST && !page.is_template && <MenuItem icon={<Share2 size={15} />} onClick={() => { setShareAt(menu); setMenu(null); }}>{t("Share")}</MenuItem>}
+          {app.mobile && BOOT.share && ok("share") && !IS_GUEST && !page.is_template && <MenuItem icon={<Share2 size={15} />} onClick={() => { setShareAt(menu); setMenu(null); }}>{t("Share")}</MenuItem>}
           {app.mobile && CAPS.favorites && <MenuItem icon={<Star size={15} fill={s?.favorite ? "currentColor" : "none"} />} onClick={async () => { setMenu(null); try { await api.post(`/api/pages/${page.id}`, { favorite: !s?.favorite }); await app.refresh(); } catch (e) { fail(e); } }}>{s?.favorite ? t("Remove from favorites") : t("Add to favorites")}</MenuItem>}
           {!IS_GUEST && <MenuItem icon={<Type size={15} />} right={<input type="checkbox" readOnly checked={!!opt.small_text} />} onClick={() => setOpt({ small_text: !opt.small_text })}>{t("Small text")}</MenuItem>}
           {!IS_GUEST && <MenuItem icon={<MoveHorizontal size={15} />} right={<input type="checkbox" readOnly checked={opt.full_width !== false} />} onClick={() => setOpt({ full_width: opt.full_width === false })}>{t("Full width")}</MenuItem>}
           {!IS_GUEST && <MenuItem icon={opt.locked ? <Unlock size={15} /> : <Lock size={15} />} onClick={() => { setOpt({ locked: !opt.locked }); setMode(opt.locked ? "edit" : "read"); setMenu(null); }}>{opt.locked ? t("Unlock page") : t("Lock page")}</MenuItem>}
-          {BOOT.ai?.enabled && mode === "edit" && (
+          {BOOT.ai?.enabled && ok("ai") && mode === "edit" && (
             <MenuItem icon={<Wand2 size={15} />} onClick={() => { setMenu(null); window.dispatchEvent(new CustomEvent("carnet:layout")); }}>{t("Auto layout")}</MenuItem>
           )}
-          {BOOT.grammar && mode === "edit" && <>
+          {BOOT.grammar && ok("grammar") && mode === "edit" && <>
             <MenuItem icon={<SpellCheck size={15} />} right={<input type="checkbox" readOnly checked={spellAuto} />} onClick={() => { setSpellAuto(!spellAuto); setSpellAutoState(!spellAuto); }}>{t("Check spelling while typing")}</MenuItem>
             <MenuItem icon={<ListChecks size={15} />} onClick={() => { setMenu(null); window.dispatchEvent(new CustomEvent("carnet:spell-panel")); }}>{t("List of spelling mistakes")}</MenuItem>
           </>}
           <MenuSep />
           <MenuItem icon={<Link2 size={15} />} onClick={() => { navigator.clipboard?.writeText(location.origin + pagePath(page.id)).then(() => app.toast(t("Link copied"))); setMenu(null); }}>{t("Copy link")}</MenuItem>
           {CAPS.edit && <MenuItem icon={<Copy size={15} />} onClick={async () => { setMenu(null); try { const c = await api.post(`/api/pages/${page.id}/duplicate`); await app.refresh(); app.navigate(c.id); } catch (e) { fail(e); } }}>{t("Duplicate")}</MenuItem>}
-          {CAPS.edit && <MenuItem icon={<CornerUpRight size={15} />} onClick={() => { setMove(true); setMenu(null); }}>{t("Move to")}</MenuItem>}
+          {CAPS.edit && !isLocalSource(s?.source ?? page.source) && <MenuItem icon={<CornerUpRight size={15} />} onClick={() => { setMove(true); setMenu(null); }}>{t("Move to")}</MenuItem>}
           {!IS_GUEST && <MenuItem icon={<LayoutTemplate size={15} />} onClick={async () => { setMenu(null); try { await api.post(`/api/pages/${page.id}`, { is_template: !page.is_template }); await app.refresh(); onRestored(); } catch (e) { fail(e); } }}>
             {page.is_template ? t("Stop being a template") : t("Turn into template")}
           </MenuItem>}
           {CAPS.versions && <MenuItem icon={<History size={15} />} onClick={() => { setHist(true); setMenu(null); }}>{t("Page history")}</MenuItem>}
           <MenuSep />
-          {CAPS.importExport && <MenuItem icon={<FileDown size={15} />} onClick={() => { location.href = `${BASE}/api/pages/${page.id}/export.md`; setMenu(null); }}>{t("Export as Markdown")}</MenuItem>}
+          {CAPS.importExport && ok("markdown") && <MenuItem icon={<FileDown size={15} />} onClick={() => { location.href = `${BASE}/api/pages/${page.id}/export.md`; setMenu(null); }}>{t("Export as Markdown")}</MenuItem>}
           <MenuItem icon={<Printer size={15} />} onClick={() => { setMenu(null); setMode("read"); printPage(); }}>{t("Export as PDF")}</MenuItem>
           {CAPS.edit && <MenuSep />}
           {CAPS.edit && <MenuItem danger icon={<Trash2 size={15} />} onClick={() => { app.trashPage(page.id); setMenu(null); }}>{t("Move to trash")}</MenuItem>}

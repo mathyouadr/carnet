@@ -1,10 +1,13 @@
 // API client. Every path is relative to the app base (<base href> is injected by the server).
 import { sharedGet, type InflightTable } from "./inflight";
+import type { LocalInfo } from "./app/localFiles";
 export const BOOT: {
   base: string; protected: boolean; loggedIn: boolean; version: string; title: string; lang: string;
   theme: string; maxUploadMb: number; ai?: { enabled: boolean; name: string; models?: string[] }; grammar?: boolean;
   offline?: boolean; share?: boolean; ownerName?: string;
   guest?: { kind: "read" | "edit"; root: string; share_id: string };
+  /** from the desktop app's front only: the open .carnet files ("On this PC") */
+  info?: { local?: LocalInfo };
 } = (window as any).CARNET || { base: "", protected: false, loggedIn: true, version: "dev", title: "Carnet", lang: "", theme: "", maxUploadMb: 50 };
 
 export const BASE = BOOT.base || "";
@@ -165,7 +168,9 @@ export type Summary = {
   position: number; favorite: number | null; is_template: number; inline: number; updated_at: string;
   created_at: string; is_row?: boolean;
   /** page read from a Markdown folder (CARNET_MD_FOLDERS): shown, never edited */
-  readonly?: boolean; source?: { folder: string; path: string };
+  readonly?: boolean;
+  /** a page of a local .carnet file: the file key (roots have parent_id null); a Markdown folder page: an object */
+  source?: string | { folder: string; path: string };
 };
 
 export type PropType = "text" | "number" | "select" | "multi_select" | "status" | "date" | "checkbox" | "url" |

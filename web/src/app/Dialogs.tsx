@@ -224,6 +224,8 @@ export function blocksPreview(blocks: any[]): string {
 // ------------------------------------------------------------------ settings
 export function SettingsModal({ onClose, onShares }: { onClose: () => void; onShares?: () => void }) {
   const app = useApp();
+  // Markdown import/export goes through the server: with local files and no server there is none
+  const serverIO = !(app.local && !app.local.server);
   const [theme, setTheme] = useState(themePref());
   const [busy, setBusy] = useState("");
   const [dbs, setDbs] = useState(true);
@@ -261,31 +263,31 @@ export function SettingsModal({ onClose, onShares }: { onClose: () => void; onSh
             ))}
           </div>
         </section>
-        <section>
-          <h3>{t("Import")}</h3>
-          <p className="cn-muted">{t("A .zip of your vault / Notion \"Markdown & CSV\" export, or a .md file.")}</p>
-          <label className="cn-toggle-row"><input type="checkbox" checked={dbs} onChange={(e) => setDbs(e.target.checked)} /> {t("Folders of notes with properties become databases")}</label>
-          <label className={`cn-btn ${busy ? "disabled" : ""}`}>
-            <Upload size={15} /> {busy || t("Choose a file")}
-            <input type="file" accept=".zip,.md,.markdown,.txt" hidden disabled={!!busy} onChange={async (e) => {
-              const f = e.target.files?.[0];
-              if (!f) return;
-              setBusy(t("Importing…"));
-              try {
-                const r = await api.importFile(f, null, dbs);
-                await app.refresh();
-                app.toast(`${t("Imported")} : ${r.pages + r.templates} ${t("pages")}, ${r.databases} ${t("databases")}, ${r.files} ${t("files")}`);
-                if (r.root_id) app.navigate(r.root_id);
-                onClose();
-              } catch (err: any) { app.toast(String(err.message)); }
-              setBusy("");
-            }} />
-          </label>
-        </section>
-        <section>
-          <h3>{t("Export")}</h3>
-          <a className="cn-btn" href={`${BASE}/api/export.zip`} download><Download size={15} /> {t("Export everything (Markdown .zip)")}</a>
-        </section>
+        {serverIO && <section>
+              <h3>{t("Import")}</h3>
+              <p className="cn-muted">{t("A .zip of your vault / Notion \"Markdown & CSV\" export, or a .md file.")}</p>
+              <label className="cn-toggle-row"><input type="checkbox" checked={dbs} onChange={(e) => setDbs(e.target.checked)} /> {t("Folders of notes with properties become databases")}</label>
+              <label className={`cn-btn ${busy ? "disabled" : ""}`}>
+                <Upload size={15} /> {busy || t("Choose a file")}
+                <input type="file" accept=".zip,.md,.markdown,.txt" hidden disabled={!!busy} onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  setBusy(t("Importing…"));
+                  try {
+                    const r = await api.importFile(f, null, dbs);
+                    await app.refresh();
+                    app.toast(`${t("Imported")} : ${r.pages + r.templates} ${t("pages")}, ${r.databases} ${t("databases")}, ${r.files} ${t("files")}`);
+                    if (r.root_id) app.navigate(r.root_id);
+                    onClose();
+                  } catch (err: any) { app.toast(String(err.message)); }
+                  setBusy("");
+                }} />
+              </label>
+            </section>}
+        {serverIO && <section>
+              <h3>{t("Export")}</h3>
+              <a className="cn-btn" href={`${BASE}/api/export.zip`} download><Download size={15} /> {t("Export everything (Markdown .zip)")}</a>
+            </section>}
         <section className="cn-about">
           <h3>{t("About")}</h3>
           <p className="cn-muted">Carnet {BOOT.version}{(window as any).carnetDesktop ? ` · ${t("desktop app")} ${(window as any).carnetDesktop.version}` : ""} — <a href="https://github.com/mathyouadr/carnet" target="_blank" rel="noreferrer">github.com/mathyouadr/carnet</a> · AGPL-3.0</p>

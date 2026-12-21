@@ -5,6 +5,7 @@ import type { CacheState } from "../api";
 import { t } from "../i18n";
 import * as T from "./tabsModel";
 import type { TabsState } from "./tabsModel";
+import type { LocalInfo } from "./localFiles";
 
 // ------------------------------------------------------------------ routing (history API)
 export function pagePath(id: string) {
@@ -25,6 +26,8 @@ type Ctx = {
   byId: Map<string, Summary>;
   children: (id: string | null) => Summary[];
   settings: Record<string, any>;
+  /** the open local .carnet files ("On this PC"); undefined outside the desktop app */
+  local: LocalInfo | undefined;
   refresh: () => Promise<void>;
   patchTree: (id: string, patch: Partial<Summary>) => void;
   pageId: string | null;
@@ -139,6 +142,7 @@ function useKeyboardFlag(mobile: boolean) {
 export function AppProvider({ children }: { children: ReactNode }) {
   const [tree, setTree] = useState<Summary[]>([]);
   const [settings, setSettings] = useState<Record<string, any>>({});
+  const [local, setLocal] = useState<LocalInfo | undefined>(BOOT.info?.local);
   const [tabs, setTabs] = useState<TabsState>(() => {
     let saved: unknown = null;
     try { saved = JSON.parse(localStorage.getItem("carnet:tabs") || "null"); } catch { /* ignore */ }
@@ -170,6 +174,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const b = await api.get("/api/bootstrap");
     setTree(b.tree);
     setSettings(b.settings || {});
+    setLocal(b.info ? b.info.local : BOOT.info?.local);
   }, []);
 
   useEffect(() => { refresh().catch(() => {}); }, [refresh]);
@@ -337,7 +342,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [cache.offline, refresh]);
 
   const value: Ctx = {
-    tree, byId, children: (id) => kids.get(id) || [], settings, refresh, patchTree, pageId: route.pageId, navigate,
+    tree, byId, children: (id) => kids.get(id) || [], settings, local, refresh, patchTree, pageId: route.pageId, navigate,
     peek, setPeek, toast, toasts, createPage, trashPage, sidebar, setSidebar, searchOpen, setSearchOpen, graphOpen, setGraphOpen,
     mobile, titleOf, offline: cache.offline, offlineAt: cache.at,
     tabs, openTab, switchTab, closeTab, closeOtherTabs, closeRightTabs, moveTab, open, linkProps,

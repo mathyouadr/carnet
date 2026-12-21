@@ -124,6 +124,16 @@ select.cn-input { padding: 0 6px; }
 .cn-node-act button { width: 22px; height: 22px; border: 0; background: transparent; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; color: var(--cn-fg-2); padding: 0; }
 .cn-node-act button:hover { background: var(--cn-active); }
 .cn-node-empty { font-size: 13px; color: var(--cn-fg-3); min-height: 28px; display: flex; align-items: center; }
+/* "On this PC": a missing file is greyed, its two actions always shown */
+.cn-node.missing { color: var(--cn-fg-3); cursor: default; flex-wrap: wrap; row-gap: 0; padding-bottom: 4px; }
+.cn-node.missing .cn-node-tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-node-miss { display: inline-flex; gap: 2px; flex: 0 0 100%; padding-left: 22px; }
+.cn-node-miss-btn { border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--cn-fg-2); display: inline-flex; align-items: center; gap: 3px; border-radius: 5px; padding: 2px 5px; white-space: nowrap; cursor: pointer; }
+.cn-node-miss-btn:hover { background: var(--cn-active); }
+.cn-node-miss-tag { margin-left: auto; font-size: 12px; color: var(--cn-fg-3); white-space: nowrap; }
+.cn-node.missing .cn-node-ic svg { opacity: .7; }
+.cn-side-label svg { vertical-align: -2px; margin-right: 3px; }
+@media (max-width: 760px) { .cn-node-miss-btn span { display: none; } }
 
 .cn-top { height: 45px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 10px; background: var(--cn-bg); z-index: 20; }
 .cn-crumbs { display: flex; align-items: center; min-width: 0; overflow: hidden; font-size: 14px; white-space: nowrap; }
