@@ -478,7 +478,7 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
           </div>
         )}
         {page.readonly && (
-          <div className="cn-ro-note">{t("Markdown file, read only")} · <code>{page.source?.folder}{page.source?.path ? " / " + page.source.path : ""}</code></div>
+          <div className="cn-ro-note">{t("Markdown file, read only")} · <code>{typeof page.source === "object" ? page.source.folder + (page.source.path ? " / " + page.source.path : "") : ""}</code></div>
         )}
         {isRow && <RowProperties page={page} editable={editable} onPage={setPage} />}
         {isDb ? (

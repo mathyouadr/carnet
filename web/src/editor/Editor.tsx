@@ -13,6 +13,7 @@ import { syntaxHighlighter } from "@blocknote/code-block";
 import { Sigma, SquareFunction, MessageSquareQuote, FileText, Table2, Database, Link2, ListTree, AppWindow, Workflow, PenTool, Plus, Sparkles, MessageCircle } from "lucide-react";
 import { api, BOOT, fileUrl, Page } from "../api";
 import { useApp } from "../app/store";
+import { featureAvailable } from "../app/localFiles";
 import { LANG, t } from "../i18n";
 import { schema } from "./schema";
 import { sanitize } from "./sanitize";
@@ -217,13 +218,14 @@ function EditorInner({ page, editable, onChange, focusOnLoad, toolbarSlot, stric
   }, [editor, page.id, strict, editable]);
 
   // AI assistant: only when configured, on editable pages that are not Markdown files
-  const aiAvailable = !!BOOT.ai?.enabled && !page.readonly && !page.in_trash;
+  const srcOk = (f: "ai" | "grammar") => featureAvailable(f, app.byId.get(page.id)?.source ?? page.source, app.local);
+  const aiAvailable = !!BOOT.ai?.enabled && !page.readonly && !page.in_trash && srcOk("ai");
   const aiOn = aiAvailable && editable;
   const [ai, setAI] = useState<{ blockIds: string[]; hasSelection: boolean } | null>(null);
   const [chat, setChat] = useState(false);
   useEffect(() => { setAI(null); setChat(false); }, [page.id]);
   // spelling and grammar (LanguageTool on the server, no AI): one side panel at a time, chat or checker
-  const gram = useGrammar(editor, host, !!BOOT.grammar && !BOOT.guest && editable && !page.readonly && !page.in_trash);
+  const gram = useGrammar(editor, host, !!BOOT.grammar && !BOOT.guest && editable && !page.readonly && !page.in_trash && srcOk("grammar"));
   const gramRef = useRef(gram);
   gramRef.current = gram;
   const [gramMenu, setGramMenu] = useState<{ issue: GIssue; at: DOMRect } | null>(null);

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight, Network, ChevronsLeft, Plus, Search, Trash2, Settings, MoreHorizontal, FileText,
-  Table2, LayoutTemplate, SquarePen, Link2,
+  Table2, LayoutTemplate, SquarePen, Link2, HardDrive, FolderOpen, FilePlus, FileWarning, X,
 } from "lucide-react";
 import { api, BOOT, Summary } from "../api";
 import { markedIds, ShareRow } from "./shares";
@@ -9,6 +9,8 @@ import { pagePath, useApp } from "./store";
 import { t } from "../i18n";
 import { PageMenu, MenuAnchor, useContextTrigger } from "./PageMenu";
 import { guestCaps } from "./guest";
+import { isLocalSource, localRows, sourceKey } from "./localFiles";
+import { locateFile, forgetFile, newFile, openFile } from "./localActions";
 
 const EXP_KEY = "carnet:expanded";
 
@@ -31,7 +33,12 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
   const [menu, setMenu] = useState<{ el: MenuAnchor; p: Summary } | null>(null);
   const [drop, setDrop] = useState<DropPos>(null);
   const [dragId, setDragId] = useState<string | null>(null);
-  const roots = BOOT.guest ? [app.byId.get(BOOT.guest.root)].filter((p): p is Summary => !!p) : app.children(null).filter((p) => !p.is_template && !p.readonly);
+  const roots = BOOT.guest ? [app.byId.get(BOOT.guest.root)].filter((p): p is Summary => !!p) : app.children(null).filter((p) => !p.is_template && !p.readonly && !isLocalSource(p.source));
+  // "On this PC": the open .carnet files (only in the desktop app); a file's tree is its root's children
+  const local = BOOT.guest ? undefined : app.local;
+  const lrows = local ? localRows(local.files, app.tree) : [];
+  // without a server, the server's own pages and templates do not exist: no creation there
+  const noServer = !!local && !local.server;
   const mdRoots = BOOT.guest ? [] : app.children(null).filter((p) => p.readonly);
   const caps = guestCaps(BOOT);
   // shared markers: a shared page and the pages under it (owner only; the share list is the owner's)
@@ -61,6 +68,14 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
     if (parent) exp.toggle(parent.id, true);
     if (parent?.kind === "database") await app.createPage({ parent_id: parent.id, title: "" });
     else await app.createPage({ parent_id: parent?.id ?? null, title: "" });
+  };
+
+  const fileDo = (run: () => Promise<{ root: string } | null>) => async () => {
+    try {
+      const r = await run();
+      await app.refresh();
+      if (r) app.navigate(r.root);
+    } catch (err: any) { app.toast(String(err.message)); }
   };
 
   const onDrop = async (e: React.DragEvent) => {
@@ -105,10 +120,11 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
           onDragEnd={() => { setDragId(null); setDrop(null); }}
           onDragOver={(e) => {
             if (!dragId || dragId === p.id || p.readonly || !caps.edit) return;
+            const dragged = app.byId.get(dragId);
+            if (sourceKey(dragged?.source) !== sourceKey(p.source)) return;   // a page never moves between the server and a file
             e.preventDefault();
             const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
             const y = (e.clientY - r.top) / r.height;
-            const dragged = app.byId.get(dragId);
             const canInside = !(p.kind === "database" && dragged?.kind === "database");
             const where = y < 0.28 ? "before" : y > 0.72 || !canInside ? "after" : "inside";
             if (drop?.id !== p.id || drop.where !== where) setDrop({ id: p.id, where });
@@ -126,7 +142,7 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
           {marks.has(p.id) && <Link2 className="cn-node-shared" size={12} aria-label={t("Shared")} />}
           <span className="cn-node-act">
             <button type="button" title={t("More")} onClick={(e) => { e.stopPropagation(); setMenu({ el: e.currentTarget, p }); }}><MoreHorizontal size={15} /></button>
-            {!p.readonly && caps.edit && <button type="button" title={t("Add a sub-page")} onClick={(e) => { e.stopPropagation(); addChild(p); }}><Plus size={15} /></button>}
+            {!p.readonly && caps.edit && (!noServer || isLocalSource(p.source)) && <button type="button" title={t("Add a sub-page")} onClick={(e) => { e.stopPropagation(); addChild(p); }}><Plus size={15} /></button>}
           </span>
         </div>
         {open && shown.map((c) => renderNode(c, depth + 1))}
@@ -141,7 +157,7 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
         <span className="cn-ws-ic">{(BOOT.title || "C")[0]}</span>
         <span className="cn-ws-name">{BOOT.title}</span>
         <button type="button" className="cn-icon-btn" title={t("Close sidebar")} onClick={() => app.setSidebar(false)}><ChevronsLeft size={17} /></button>
-        {!BOOT.guest && <button type="button" className="cn-icon-btn" title={t("New page")} onClick={() => addChild(null)}><SquarePen size={16} /></button>}
+        {!BOOT.guest && !noServer && <button type="button" className="cn-icon-btn" title={t("New page")} onClick={() => addChild(null)}><SquarePen size={16} /></button>}
       </div>
       <div className="cn-side-nav">
         {caps.search && <button type="button" className="cn-side-item" onClick={() => { if (app.mobile) app.setSidebar(false); app.setSearchOpen(true); }}><Search size={16} /> <span>{t("Search")}</span>{!app.mobile && <kbd>Ctrl K</kbd>}</button>}
@@ -160,13 +176,35 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
             ))}
           </div>
         )}
-        <div className="cn-side-sec">
+        {(!noServer || roots.length > 0) && <div className="cn-side-sec">
           <div className="cn-side-label">{t("Pages")}
-            {!BOOT.guest && <button type="button" className="cn-icon-btn" title={t("Add a page")} onClick={() => addChild(null)}><Plus size={14} /></button>}
+            {!BOOT.guest && !noServer && <button type="button" className="cn-icon-btn" title={t("Add a page")} onClick={() => addChild(null)}><Plus size={14} /></button>}
           </div>
           {roots.map((p) => renderNode(p, 0))}
-          {!BOOT.guest && <button type="button" className="cn-side-item muted" onClick={() => addChild(null)}><Plus size={15} /> <span>{t("Add a page")}</span></button>}
-        </div>
+          {!BOOT.guest && !noServer && <button type="button" className="cn-side-item muted" onClick={() => addChild(null)}><Plus size={15} /> <span>{t("Add a page")}</span></button>}
+        </div>}
+        {local && (
+          <div className="cn-side-sec" key="local-files">
+            <div className="cn-side-label"><span><HardDrive size={13} /> {t("On this PC")}</span></div>
+            {lrows.map((row) => row.root && !row.missing ? renderNode(row.root, 0) : (
+              <div key={"lf" + row.file.key} className={`cn-node ${row.missing ? "missing" : ""}`} style={{ paddingLeft: 6 }}
+                title={row.missing ? `${t("Missing: it was moved, renamed or deleted.")}\n${row.file.path}` : row.file.path}>
+                <span className="cn-node-tog ph" />
+                <span className="cn-node-ic">{row.missing ? <FileWarning size={15} /> : <FileText size={15} />}</span>
+                <span className="cn-node-tx">{row.file.name}</span>
+                {row.missing ? (
+                  <span className="cn-node-miss">
+                    <button type="button" className="cn-node-miss-btn" title={t("Locate…")} onClick={fileDo(() => locateFile(row.file.key))}><FolderOpen size={13} /> <span>{t("Locate…")}</span></button>
+                    <button type="button" className="cn-node-miss-btn" title={t("Remove")} onClick={fileDo(async () => { await forgetFile(row.file.key); return null; })}><X size={13} /> <span>{t("Remove")}</span></button>
+                  </span>
+                ) : <span className="cn-node-miss-tag">{t("Loading…")}</span>}
+              </div>
+            ))}
+            {local.files.length === 0 && <div className="cn-node-empty" style={{ paddingLeft: 26 }}>{t("No file open")}</div>}
+            <button type="button" className="cn-side-item muted" onClick={fileDo(openFile)}><FolderOpen size={15} /> <span>{t("Open…")}</span></button>
+            <button type="button" className="cn-side-item muted" onClick={fileDo(newFile)}><FilePlus size={15} /> <span>{t("New file…")}</span></button>
+          </div>
+        )}
         {mdRoots.map((r) => (
           <div className="cn-side-sec" key={"md" + r.id}>
             <div className="cn-side-label" title={t("Markdown files, read only")}>{r.icon ? r.icon + " " : ""}{r.title} <span className="cn-side-ro">.md</span></div>
@@ -175,7 +213,7 @@ export function Sidebar({ onTrash, onSettings, onTemplates }: { onTrash: (e: Rea
         ))}
       </div>
       <div className="cn-side-foot">
-        {!BOOT.guest && <button type="button" className="cn-side-item" onClick={onTemplates}><LayoutTemplate size={16} /> <span>{t("Templates")}</span></button>}
+        {!BOOT.guest && !noServer && <button type="button" className="cn-side-item" onClick={onTemplates}><LayoutTemplate size={16} /> <span>{t("Templates")}</span></button>}
         {caps.edit && <button type="button" className="cn-side-item" onClick={onTrash}><Trash2 size={16} /> <span>{t("Trash")}</span></button>}
         {caps.settings && <button type="button" className="cn-side-item" onClick={onSettings}><Settings size={16} /> <span>{t("Settings")}</span></button>}
       </div>
