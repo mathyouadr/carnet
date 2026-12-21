@@ -1,0 +1,14 @@
+[package]
+name = "carnet-engine"
+version = "0.1.0"
+description = "Local .carnet files: the page and database API of Carnet on one SQLite file, and the local front"
+license = "AGPL-3.0-or-later"
+edition = "2021"
+rust-version = "1.87"
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.44", features = ["bundled", "blob"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+getrandom = "0.3"
+tiny_http = "0.12"
