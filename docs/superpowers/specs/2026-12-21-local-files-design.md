@@ -162,6 +162,9 @@ the responses (ids and timestamps normalized).
   front: a compromised server could read the `.carnet` files that are open
   (not other files: paths never come from the page). Same trust as today,
   where the server's page already sees everything it shows.
+- Backlinks of a local page only list local pages: a server page linking to it
+  doesn't appear there.
+- A read-only `.carnet` (file or folder) can't be opened; copy it first.
 - The engine is tested on Linux (library + test binary); the Tauri window itself
   can only be built and run by the CI / on Windows.
 
