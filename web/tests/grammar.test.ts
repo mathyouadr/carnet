@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { joinSegments, locate, filterDict, relocate, context, PLACEHOLDER } from "../src/editor/grammar.ts";
+import { joinSegments, locate, filterDict, relocate, context, PLACEHOLDER } from "../src/editor/grammarCheck.ts";
 
 const m = (offset: number, length: number, extra: any = {}) => ({ offset, length, message: "x", replacements: [], rule: "R", type: "grammar", category: "GRAMMAR", ...extra });
 

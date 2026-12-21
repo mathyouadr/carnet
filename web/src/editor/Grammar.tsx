@@ -5,8 +5,8 @@ import { BookPlus, Check, EyeOff, RotateCw, SpellCheck, X } from "lucide-react";
 import { api } from "../api";
 import { t } from "../i18n";
 import { MenuSep, Popover } from "../ui/Popover";
-import { context, filterDict, isSpelling, joinSegments, locate, PLACEHOLDER, relocate } from "./grammar";
-import type { Issue } from "./grammar";
+import { context, filterDict, isSpelling, joinSegments, locate, PLACEHOLDER, relocate } from "./grammarCheck";
+import type { Issue } from "./grammarCheck";
 
 export type GIssue = Issue & { blockId: string; idx: number };
 type Seg = { el: HTMLElement; blockId: string; idx: number };
