@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod files;
+pub mod front;
 pub mod props;
 pub mod schema;
 pub mod store;
@@ -227,6 +228,61 @@ impl Engine {
             r.get::<_, i64>(0)
         })
         .is_ok()
+    }
+
+    /// A history entry (`/api/versions/{vid}`) of one of this file's pages.
+    pub fn owns_version(&self, vid: i64) -> bool {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row("SELECT 1 FROM versions WHERE id=?1", [vid], |r| {
+            r.get::<_, i64>(0)
+        })
+        .is_ok()
+    }
+
+    /// A new file holding one bundle (a subtree from a server); its first page becomes the root, detached from
+    /// its old parent. An existing file is never overwritten; a failed import removes the new file.
+    pub fn create_from(path: &Path, b: &Bundle) -> Result<Engine, EngineError> {
+        let root = b
+            .pages
+            .first()
+            .and_then(|p| p["id"].as_str())
+            .ok_or_else(|| EngineError::Refused("nothing to save".into()))?
+            .to_string();
+        if path.exists() {
+            return Err(EngineError::Exists(format!(
+                "already exists: {}",
+                path.display()
+            )));
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        schema::configure(&conn)?;
+        schema::init(&conn)?;
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('format', ?1)",
+            [schema::FORMAT],
+        )?;
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('format_version', ?1)",
+            [schema::FORMAT_VERSION],
+        )?;
+        conn.execute("INSERT INTO meta(key, value) VALUES ('root', ?1)", [root.as_str()])?;
+        let eng = Engine {
+            db: Arc::new(Mutex::new(conn)),
+            path: path.to_path_buf(),
+            root,
+            max_upload: DEFAULT_MAX_UPLOAD,
+        };
+        if let Err(e) = eng.import_bundle(b, None) {
+            drop(eng);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+        Ok(eng)
     }
 
     pub fn owns_file(&self, file_id: &str) -> bool {

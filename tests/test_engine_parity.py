@@ -68,16 +68,20 @@ class Norm:
 
 
 class Srv:
-    """One server (Python or engine), with a transcript of normalised answers."""
+    """One server (Python or engine), with a transcript of normalised answers. The engine is reached through its
+    front: ``cookie`` is the session cookie the front set on its first navigation (None for the Python server)."""
 
-    def __init__(self, base_port):
+    def __init__(self, base_port, cookie=None):
         self.port = base_port
+        self.cookie = cookie
         self.norm = Norm()
         self.log = []
 
     def req(self, method, path, body=None, raw=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         hdrs = {"Accept-Encoding": "identity", **(headers or {})}
+        if self.cookie:
+            hdrs["Cookie"] = self.cookie
         data = raw
         if body is not None:
             data = json.dumps(body).encode()
@@ -226,9 +230,9 @@ def scenario(s, root):
     s.j("backlinks of ideas", "GET", f"/api/pages/{ideas}")
     s.j("graph", "GET", "/api/graph", unordered="links")
     s.j("cycle refused", "POST", f"/api/pages/{par}/move", {"parent_id": child})
-    s.j("bad kind", "POST", "/api/pages", {"title": "x", "kind": "folder"})
+    s.j("bad kind", "POST", "/api/pages", {"title": "x", "kind": "folder", "parent_id": root})
     s.j("bad parent", "POST", "/api/pages", {"title": "x", "parent_id": "zzzzzzzzzzzz"})
-    s.j("bad content", "POST", "/api/pages", {"title": "x", "content": "nope"})
+    s.j("bad content", "POST", "/api/pages", {"title": "x", "content": "nope", "parent_id": root})
     s.j("props on a page", "POST", f"/api/pages/{notes}", {"props": {"x": 1}})
     s.j("bad favorite ids", "POST", "/api/favorites/order", {"ids": "x"})
     s.j("missing version", "GET", "/api/versions/999999")
@@ -243,7 +247,19 @@ def scenario(s, root):
 class Proc:
     def __init__(self, args, env, port, log):
         self.port = port
+        self.log_path = log.name
         self.proc = subprocess.Popen(args, cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT)
+        log.close()                                # the child keeps its own handle
+
+    def first_line(self, timeout=60):
+        """The URL the binary prints (its front, with the session token), read from its log file."""
+        end = time.time() + timeout
+        while time.time() < end:
+            text = Path(self.log_path).read_text()
+            if text.strip():
+                return text.splitlines()[0].strip()
+            time.sleep(0.1)
+        raise RuntimeError("no URL printed")
 
     def wait_ready(self, timeout=60):
         end = time.time() + timeout
@@ -285,7 +301,16 @@ class EngineParity(unittest.TestCase):
         self.addCleanup(eng.stop)
         py.wait_ready()
         eng.wait_ready()
-        py_srv, eng_srv = Srv(py_port), Srv(eng_port)
+        # the front's first navigation sets the session cookie; every later request carries it
+        url = eng.first_line()
+        token = url.split("?k=")[1]
+        conn = http.client.HTTPConnection("127.0.0.1", eng_port, timeout=30)
+        conn.request("GET", f"/?k={token}", headers={"Host": f"127.0.0.1:{eng_port}"})
+        r = conn.getresponse()
+        cookie = r.getheader("Set-Cookie").split(";")[0]
+        r.read()
+        conn.close()
+        py_srv, eng_srv = Srv(py_port), Srv(eng_port, cookie)
         # the root page: created here on the Python server (not compared), already there in a new engine file
         py_srv.req("POST", "/api/pages", body={"title": "Carnet", "icon": ""})
         root = json.loads(py_srv.req("GET", "/api/pages")[2])["results"][0]["id"]
