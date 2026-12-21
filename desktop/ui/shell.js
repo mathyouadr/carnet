@@ -1,5 +1,5 @@
-// Start screen of the desktop app: ask for the server, or explain why it can't be reached.
-// Talks to Rust through three commands: boot, connect, back.
+// Start screen of the desktop app: ask for the server, or offer to work without one.
+// Talks to Rust through four commands: boot, connect, use_local, back.
 "use strict";
 
 const FR = {
@@ -10,11 +10,10 @@ const FR = {
   "Server address": "Adresse du serveur",
   "Cancel": "Annuler",
   "Connect": "Se connecter",
+  "Or work with your .carnet files alone: AI, grammar and sharing need a server.":
+    "Ou travaillez avec vos fichiers .carnet seuls : l'IA, la grammaire et le partage demandent un serveur.",
+  "Use without a server": "Utiliser sans serveur",
   "Tip: press Ctrl+, in Carnet to come back here.": "Astuce : dans Carnet, Ctrl+, ramène à cet écran.",
-  "Carnet can't be reached": "Carnet est injoignable",
-  "Change address": "Changer d'adresse",
-  "Try again": "Réessayer",
-  "Next try in {n} s": "Nouvel essai dans {n} s",
   "Enter an address.": "Saisissez une adresse.",
   "This address is not valid.": "Cette adresse n'est pas valide.",
   "Only http:// and https:// addresses work.": "Seules les adresses http:// et https:// fonctionnent.",
@@ -55,22 +54,15 @@ const $ = (sel) => document.querySelector(sel);
 document.documentElement.lang = fr ? "fr" : "en";
 for (const el of document.querySelectorAll("[data-t]")) el.textContent = t(el.dataset.t);
 
-let retryTimer = 0;
-
 function show(name, data = {}) {
-  clearInterval(retryTimer);
   for (const s of document.querySelectorAll("[data-screen]")) s.hidden = s.dataset.screen !== name;
   for (const el of document.querySelectorAll(`[data-screen="${name}"] [data-field="server"]`)) el.textContent = data.server || "";
   if (name === "setup") {
     const input = $("#address");
     if (data.server && !input.value) input.value = data.server;
     $("#cancel").hidden = !data.back;
-    setError(data.error ? explain(data.error) : "");
+    setError("");
     requestAnimationFrame(() => { input.focus(); input.select(); });
-  }
-  if (name === "unreachable") {
-    $('[data-field="reason"]').textContent = explain(data.error);
-    autoRetry();
   }
 }
 
@@ -86,17 +78,6 @@ function busy(button, on) {
   button.disabled = on;
 }
 
-// The saved server is down: try again every 10 s, and as soon as the network comes back.
-function autoRetry() {
-  let left = 10;
-  const tick = () => {
-    $('[data-field="auto"]').textContent = t("Next try in {n} s", { n: left });
-    if (left-- <= 0) retry();
-  };
-  tick();
-  retryTimer = setInterval(tick, 1000);
-}
-
 function render(screen) {
   if (screen.state === "opening") show("loading", screen);
   else show(screen.state, screen);
@@ -106,17 +87,6 @@ async function start() {
   const settings = location.hash === "#settings";
   history.replaceState(null, "", location.pathname);
   render(await invoke("boot", { settings }));
-}
-
-async function retry() {
-  clearInterval(retryTimer);
-  const button = $("#retry");
-  busy(button, true);
-  try {
-    render(await invoke("boot", { settings: false }));
-  } finally {
-    busy(button, false);
-  }
 }
 
 $("#connect").addEventListener("submit", async (e) => {
@@ -134,10 +104,17 @@ $("#connect").addEventListener("submit", async (e) => {
   }
 });
 $("#address").addEventListener("input", () => setError(""));
+$("#local-only").addEventListener("click", async (e) => {
+  const button = e.currentTarget;
+  busy(button, true);
+  try {
+    render(await invoke("use_local"));
+  } catch (code) {
+    setError(explain(String(code)));
+    busy(button, false);
+  }
+});
 $("#cancel").addEventListener("click", () => invoke("back"));
-$("#retry").addEventListener("click", retry);
-$("#change").addEventListener("click", () => show("setup", { server: $('[data-screen="unreachable"] .server').textContent, back: false }));
-addEventListener("online", () => { if (!$('[data-screen="unreachable"]').hidden) retry(); });
 addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#cancel").hidden && !$('[data-screen="setup"]').hidden) invoke("back");
 });

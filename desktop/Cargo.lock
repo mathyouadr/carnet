@@ -403,9 +403,10 @@ dependencies = [
 
 [[package]]
 name = "carnet-desktop"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "carnet-desktop-core",
+ "carnet-engine",
  "serde",
  "serde_json",
  "sys-locale",

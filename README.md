@@ -124,13 +124,26 @@ To keep it running, see [`deploy/carnet.service`](deploy/carnet.service) (system
 
 ### Desktop app (Windows and Linux)
 
-[`desktop/`](desktop/) holds a small native app built with Tauri: Carnet in its own window, with its own icon, and links to other sites opening in your browser. Download it from the [releases](https://github.com/mathyouadr/carnet/releases) (`desktop-v*`), then enter your server address on first launch:
+[`desktop/`](desktop/) holds a small native app built with Tauri: Carnet in its own window, with its own icon, and links to other sites opening in your browser. It also opens `.carnet` files (one file = one notes tree, no server needed). Download it from the [releases](https://github.com/mathyouadr/carnet/releases) (`desktop-v*`), then enter your server address on first launch, or choose *Use without a server*:
 
 | Windows | Linux |
 |---|---|
 | `Carnet_x.y.z_x64-setup.exe` (~3 MB, no admin rights) | `Carnet_x.y.z_amd64.AppImage` (any distribution) or `.deb` (Debian, Ubuntu, Mint) |
 
 The app **updates itself** from the GitHub releases (signed packages, a *Restart now / Later* prompt).
+
+#### Local files
+
+A `.carnet` file keeps a notes tree (pages, sub-pages, databases, attachments) in one file on your computer. Open it with *Ouvrir… / Open…* in the sidebar, by double-clicking it, or create one with *Nouveau fichier… / New file…*.
+
+| | Server only | Local files only | Both |
+|---|---|---|---|
+| Server pages, sharing, live co-editing | yes | no | server pages |
+| `.carnet` files (create, edit, attachments) | no | yes | yes |
+| AI assistant, spelling and grammar, Markdown | yes | no | server pages only |
+| Move pages between a file and the server | no | no | yes, both ways (*Save as .carnet*, *Send to Mon Carnet*) |
+
+Limits: sharing a local page needs it in *Mon Carnet* on the server first (*Envoyer dans Mon Carnet*); AI, grammar and Markdown need a server; a file is refused while a copy of it is open.
 
 ## 📥 Coming from Obsidian, Notion or Joplin
 

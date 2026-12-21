@@ -132,9 +132,12 @@ pub enum Nav {
 
 /// Classify a navigation of the main window.
 ///
-/// `server` is the configured Carnet base, `shell` the origin of the
-/// bundled start screen (`http://tauri.localhost` on Windows).
-pub fn classify(target: &Url, server: Option<&Url>, shell: &Url) -> Nav {
+/// The window only ever shows two origins: the bundled start screen
+/// (`shell`, `http://tauri.localhost` on Windows) and the local front
+/// (`front`, `http://127.0.0.1:<port>/`), which serves the Carnet page
+/// whether or not a server is configured. The Carnet server itself is never
+/// loaded in the window, so any other web address goes to the browser.
+pub fn classify(target: &Url, front: &Url, shell: &Url) -> Nav {
     if target.as_str() == SETTINGS_URL {
         return Nav::Settings;
     }
@@ -147,7 +150,7 @@ pub fn classify(target: &Url, server: Option<&Url>, shell: &Url) -> Nav {
     }
     if same_origin(target, shell)
         || target.host_str() == Some("tauri.localhost")
-        || server.is_some_and(|s| same_origin(target, s)) {
+        || same_origin(target, front) {
         Nav::Stay
     } else {
         Nav::External
@@ -170,11 +173,14 @@ mod tests {
 
     #[test]
     fn the_start_screen_always_stays_in_the_window() {
-        let shell = Url::parse("about:blank").unwrap();
+        let shell = Url::parse("tauri://localhost/").unwrap();
+        let front = Url::parse("http://127.0.0.1:52001/").unwrap();
         let t = Url::parse("http://tauri.localhost/index.html").unwrap();
-        assert_eq!(classify(&t, None, &shell), Nav::Stay);
+        assert_eq!(classify(&t, &front, &shell), Nav::Stay);
         let t = Url::parse("https://tauri.localhost/").unwrap();
-        assert_eq!(classify(&t, None, &shell), Nav::Stay);
+        assert_eq!(classify(&t, &front, &shell), Nav::Stay);
+        let t = Url::parse("tauri://localhost/index.html").unwrap();
+        assert_eq!(classify(&t, &front, &shell), Nav::Stay);
     }
 
     #[test]
@@ -245,16 +251,14 @@ mod tests {
 
     #[test]
     fn classify_navigation() {
-        let server = normalize("http://10.0.0.2:8042/notes").unwrap();
+        let front = Url::parse("http://127.0.0.1:52001/").unwrap();
         let shell = Url::parse("http://tauri.localhost/").unwrap();
-        let c = |s: &str| classify(&Url::parse(s).unwrap(), Some(&server), &shell);
-        assert_eq!(c("http://10.0.0.2:8042/notes/p/x"), Nav::Stay);
-        assert_eq!(c("http://10.0.0.2:8042/files/a.pdf"), Nav::Stay);
+        let c = |s: &str| classify(&Url::parse(s).unwrap(), &front, &shell);
+        assert_eq!(c("http://127.0.0.1:52001/p/abc123def456"), Nav::Stay);
+        assert_eq!(c("http://127.0.0.1:52001/files/a.pdf"), Nav::Stay);
         assert_eq!(c("http://tauri.localhost/index.html#settings"), Nav::Stay);
         assert_eq!(c("about:blank"), Nav::Stay);
         assert_eq!(c("https://github.com/x"), Nav::External);
-        assert_eq!(c("http://10.0.0.2:9999/"), Nav::External);
-        assert_eq!(c("https://10.0.0.2:8042/notes"), Nav::External);
         assert_eq!(c("mailto:a@b.c"), Nav::External);
         assert_eq!(c(SETTINGS_URL), Nav::Settings);
         assert_eq!(c("javascript:alert(1)"), Nav::Block);
@@ -263,9 +267,16 @@ mod tests {
     }
 
     #[test]
-    fn classify_without_a_server_sends_everything_out() {
+    fn the_server_is_not_loaded_in_the_window() {
+        // A server link (page of a Carnet server) opens in the browser, never in the window.
+        let front = Url::parse("http://127.0.0.1:52001/").unwrap();
         let shell = Url::parse("http://tauri.localhost/").unwrap();
-        let t = Url::parse("http://10.0.0.2:8042/").unwrap();
-        assert_eq!(classify(&t, None, &shell), Nav::External);
+        let c = |s: &str| classify(&Url::parse(s).unwrap(), &front, &shell);
+        assert_eq!(c("http://10.0.0.2:8042/notes/p/x"), Nav::External);
+        assert_eq!(c("https://notes.example.org/"), Nav::External);
+        // Same host, other port: not the front.
+        assert_eq!(c("http://127.0.0.1:52002/"), Nav::External);
+        // Another scheme on the front's host is not the front either.
+        assert_eq!(c("https://127.0.0.1:52001/"), Nav::External);
     }
 }

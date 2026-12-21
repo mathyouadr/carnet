@@ -34,6 +34,19 @@ Ouvrez **http://votre-serveur:8044**. Sans Docker : `(cd web && npm ci && npm ru
 
 **Appli de bureau (Windows et Linux)** : [`desktop/`](desktop/) contient une petite appli native (Tauri) qui ouvre Carnet dans sa propre fenêtre. Téléchargez-la dans les [releases](https://github.com/mathyouadr/carnet/releases) (`desktop-v*`) : `.exe` pour Windows (environ 3 Mo, sans droits administrateur), `.AppImage` ou `.deb` pour Linux. Elle **se met à jour toute seule** depuis GitHub (paquets signés, choix *Redémarrer / Plus tard*).
 
+#### Fichiers locaux
+
+Un fichier `.carnet` garde un arbre de notes (pages, sous-pages, bases, pièces jointes) dans un seul fichier sur votre ordinateur. Ouvrez-le avec *Ouvrir…* dans la barre latérale, en double-cliquant dessus, ou créez-en un avec *Nouveau fichier…*. L'appli fonctionne **sans serveur** (bouton *Utiliser sans serveur*).
+
+| | Serveur seul | Fichiers locaux seuls | Les deux |
+|---|---|---|---|
+| Pages du serveur, partage, édition à plusieurs | oui | non | pages du serveur |
+| Fichiers `.carnet` (création, modification, pièces jointes) | non | oui | oui |
+| Assistant IA, orthographe et grammaire, Markdown | oui | non | pages du serveur seulement |
+| Déplacer des pages entre un fichier et le serveur | non | non | oui, dans les deux sens (*Enregistrer en .carnet*, *Envoyer dans Mon Carnet*) |
+
+Limites : le partage d'une page locale demande qu'elle soit d'abord dans *Mon Carnet* sur le serveur (*Envoyer dans Mon Carnet*) ; l'IA, la grammaire et le Markdown demandent un serveur ; un fichier est refusé tant qu'une copie de celui-ci est ouverte.
+
 ## Venir d'Obsidian, de Notion ou de Joplin
 
 **Paramètres → Importer** accepte un `.zip` (ou un `.md`) : coffre Obsidian zippé, export Notion « Markdown & CSV », dossier de fichiers Markdown. En ligne de commande : `python3 -m carnet import ~/Obsidian/MonCoffre`.

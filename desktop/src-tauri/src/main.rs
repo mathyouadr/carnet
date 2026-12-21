@@ -1,13 +1,15 @@
 // No console window behind the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Carnet desktop: a native window around a Carnet server.
+//! Carnet desktop: a native window around the local front.
 //!
-//! The window first loads a small bundled page (`ui/`, the "shell") which
-//! asks for the server address or explains why it can't be reached. Once
-//! the server answers, the window navigates to it. The Carnet page itself
-//! never gets access to Tauri's IPC: the only capability is bound to the
-//! bundled shell, so a compromised server can't call native code.
+//! The front (`carnet_engine::front`) is a token-protected HTTP server on
+//! 127.0.0.1. The window only loads it: `.carnet` files are served from
+//! their engine, everything else is the Carnet server's page (when one is
+//! configured) or the bundled web app (without a server). A bundled start
+//! screen (`ui/`, the "shell") asks for the server address, or offers to
+//! work without one. The Carnet page itself never gets access to Tauri's
+//! IPC: the only capability is bound to the bundled shell.
 //!
 //! Updates come from the GitHub releases (`latest.json`, signed with the
 //! updater key): checked at launch and every 6 hours, downloaded in the
@@ -15,12 +17,16 @@
 
 use std::{
     fs,
-    path::PathBuf,
-    sync::{atomic::AtomicBool, atomic::Ordering, Mutex},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
 use carnet_desktop_core::{self as core, Nav};
+use carnet_engine::front::{DesktopHost, Front, FrontConfig};
 use serde::{Deserialize, Serialize};
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
@@ -53,20 +59,46 @@ const INIT_SCRIPT: &str = r#"
 })();
 "#;
 
+/// Saved in `settings.json` next to the window state.
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
+    /// The Carnet server, or none (local files only).
+    #[serde(default)]
     server: Option<String>,
+    /// "Use without a server" was chosen: the start screen isn't shown at launch.
+    #[serde(default)]
+    local_only: bool,
+    /// The `.carnet` files open when the app was last closed (the recents list).
+    #[serde(default)]
+    files: Vec<PathBuf>,
 }
 
+/// Serializes read-modify-write of `settings.json` (front threads and commands both write it).
+static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+
 struct AppState {
+    front: Front,
+    /// Origin of the front (`http://127.0.0.1:<port>`): the Carnet page lives here.
+    front_origin: Url,
+    /// Origin of the bundled start screen.
+    shell: Url,
+    /// The configured server's base address (kept while it is down).
     server: Mutex<Option<Url>>,
-    shell: Mutex<Option<Url>>,
+    /// The configured server didn't answer: the front runs local-only and retries.
+    offline: AtomicBool,
+    /// The window was shown once (the window stays hidden until then).
     shown: AtomicBool,
+    /// Root page of a file to open once the front has loaded.
+    pending: Mutex<Option<String>>,
 }
 
 impl AppState {
     fn server(&self) -> Option<Url> {
-        self.server.lock().unwrap().clone()
+        self.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn front_url(&self) -> Url {
+        Url::parse(&self.front.url()).unwrap_or_else(|_| self.front_origin.clone())
     }
 }
 
@@ -96,20 +128,21 @@ fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+fn update_settings(app: &AppHandle, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = load_settings(app);
+    edit(&mut settings);
+    save_settings(app, &settings)
+}
+
 /// What the shell page should display.
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 enum Screen {
-    /// Ask for an address (`error` explains a refused one).
-    Setup {
-        server: Option<String>,
-        error: Option<String>,
-        back: bool,
-    },
-    /// The saved server doesn't answer.
-    Unreachable { server: String, error: String },
-    /// Navigating to Carnet now.
-    Opening { server: String },
+    /// Ask for an address, or offer to work without a server. `back`: a Carnet page is behind it.
+    Setup { server: Option<String>, back: bool },
+    /// Navigating to Carnet now (`server` None: without a server).
+    Opening { server: Option<String> },
 }
 
 /// Ask `<base>/healthz` whether a Carnet server lives there.
@@ -150,53 +183,57 @@ fn check(base: &Url) -> Result<String, &'static str> {
     core::parse_health(&body).ok_or("not_carnet")
 }
 
-fn go_to(window: &WebviewWindow, url: &Url) {
-    let _ = window.navigate(url.clone());
+/// Navigate the window to the front (the Carnet page).
+fn go_front(window: &WebviewWindow) {
+    let state = window.state::<AppState>();
+    let _ = window.navigate(state.front_url());
 }
 
-fn shell_url(app: &AppHandle) -> Option<Url> {
-    app.state::<AppState>().shell.lock().unwrap().clone()
+/// Show a page of a file in the window: on the front already, or after the front loads.
+fn go_page(window: &WebviewWindow, root: &str) {
+    if !root.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return;
+    }
+    let _ = window.eval(format!("location.replace('/p/{root}')"));
 }
 
 fn show_settings(app: &AppHandle) {
-    let (Some(window), Some(mut url)) = (app.get_webview_window(MAIN), shell_url(app)) else {
+    let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
+    let mut url = app.state::<AppState>().shell.clone();
     url.set_fragment(Some("settings"));
-    go_to(&window, &url);
+    let _ = window.navigate(url);
 }
 
 /// Called by the shell on load. `settings` = the user asked for the
 /// settings screen (Ctrl+,), so don't jump straight back to Carnet.
 #[tauri::command]
 async fn boot(app: AppHandle, window: WebviewWindow, settings: bool) -> Screen {
-    let state = app.state::<AppState>();
-    let server = state.server();
+    let server = app.state::<AppState>().server();
     let shown = server.as_ref().map(core::display);
-    if settings || server.is_none() {
+    if settings || (server.is_none() && !load_settings(&app).local_only) {
         return Screen::Setup {
-            back: server.is_some(),
             server: shown,
-            error: None,
+            back: settings,
         };
     }
-    let base = server.unwrap();
+    let Some(base) = server else {
+        go_front(&window);
+        return Screen::Opening { server: None };
+    };
+    // The saved server is checked before the page loads. If it doesn't answer, the
+    // front runs without a server (local files still work) and retries in the background.
     let probe = base.clone();
-    match tauri::async_runtime::spawn_blocking(move || check(&probe)).await {
-        Ok(Ok(_)) => {
-            go_to(&window, &base);
-            Screen::Opening {
-                server: core::display(&base),
-            }
-        }
-        Ok(Err(code)) => Screen::Unreachable {
-            server: core::display(&base),
-            error: code.into(),
-        },
-        Err(_) => Screen::Unreachable {
-            server: core::display(&base),
-            error: "unreachable".into(),
-        },
+    let up = tauri::async_runtime::spawn_blocking(move || check(&probe).is_ok())
+        .await
+        .unwrap_or(false);
+    let state = app.state::<AppState>();
+    state.offline.store(!up, Ordering::SeqCst);
+    state.front.set_server(up.then(|| core::display(&base)));
+    go_front(&window);
+    Screen::Opening {
+        server: Some(core::display(&base)),
     }
 }
 
@@ -209,25 +246,41 @@ async fn connect(app: AppHandle, window: WebviewWindow, address: String) -> Resu
         .await
         .map_err(|_| "unreachable".to_string())?
         .map_err(str::to_string)?;
-    save_settings(
-        &app,
-        &Settings {
-            server: Some(core::display(&base)),
-        },
-    )?;
-    *app.state::<AppState>().server.lock().unwrap() = Some(base.clone());
-    go_to(&window, &base);
+    let shown = core::display(&base);
+    update_settings(&app, |s| {
+        s.server = Some(shown.clone());
+        s.local_only = false;
+    })?;
+    let state = app.state::<AppState>();
+    *state.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(base.clone());
+    state.offline.store(false, Ordering::SeqCst);
+    state.front.set_server(Some(shown.clone()));
+    go_front(&window);
     Ok(Screen::Opening {
-        server: core::display(&base),
+        server: Some(shown),
     })
+}
+
+/// "Use without a server": forget the address, keep the app on local files only, and
+/// don't show the start screen at the next launch.
+#[tauri::command]
+fn use_local(app: AppHandle, window: WebviewWindow) -> Result<Screen, String> {
+    update_settings(&app, |s| {
+        s.server = None;
+        s.local_only = true;
+    })?;
+    let state = app.state::<AppState>();
+    *state.server.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    state.offline.store(false, Ordering::SeqCst);
+    state.front.set_server(None);
+    go_front(&window);
+    Ok(Screen::Opening { server: None })
 }
 
 /// Leave the settings screen without changing anything.
 #[tauri::command]
-fn back(app: AppHandle, window: WebviewWindow) {
-    if let Some(base) = app.state::<AppState>().server() {
-        go_to(&window, &base);
-    }
+fn back(window: WebviewWindow) {
+    go_front(&window);
 }
 
 fn open_outside(app: &AppHandle, url: &Url) {
@@ -242,16 +295,22 @@ fn show_once(window: &WebviewWindow) {
     }
 }
 
-fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+fn build_main(app: &AppHandle, direct: bool) -> tauri::Result<WebviewWindow> {
     let init = INIT_SCRIPT
         .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
         .replace("__PLATFORM__", std::env::consts::OS)
         .replace("__SETTINGS__", core::SETTINGS_URL);
+    // Without a server and with the "local only" choice, the window opens the front directly.
+    let initial = if direct {
+        WebviewUrl::External(app.state::<AppState>().front_url())
+    } else {
+        WebviewUrl::App("index.html".into())
+    };
 
     let nav_app = app.clone();
     let popup_app = app.clone();
 
-    let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, MAIN, initial)
         .title("Carnet")
         .inner_size(1280.0, 840.0)
         .min_inner_size(420.0, 480.0)
@@ -263,9 +322,7 @@ fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .initialization_script(&init)
         .on_navigation(move |url| {
             let state = nav_app.state::<AppState>();
-            let shell = state.shell.lock().unwrap().clone();
-            let Some(shell) = shell else { return true }; // first load of the shell itself
-            match core::classify(url, state.server().as_ref(), &shell) {
+            match core::classify(url, &state.front_origin, &state.shell) {
                 Nav::Stay => true,
                 Nav::External => {
                     open_outside(&nav_app, url);
@@ -292,22 +349,19 @@ fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             let _ = window.set_title(if title.is_empty() { "Carnet" } else { title });
         })
         .on_page_load(|window, payload| {
-            if payload.event() == PageLoadEvent::Finished {
-                show_once(&window);
+            if payload.event() != PageLoadEvent::Finished {
+                return;
+            }
+            show_once(&window);
+            let state = window.state::<AppState>();
+            if core::same_origin(payload.url(), &state.front_origin) {
+                let pending = state.pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(root) = pending {
+                    go_page(&window, &root);
+                }
             }
         })
         .build()?;
-
-    // Origin of the bundled start screen. Don't ask `window.url()`: right after
-    // the build WebView2 still reports `about:blank`, which made the shell's own
-    // navigation count as foreign (grey window + the browser opening tauri.localhost).
-    let shell = Url::parse(if cfg!(windows) {
-        "http://tauri.localhost/"
-    } else {
-        "tauri://localhost/"
-    })
-    .ok();
-    *app.state::<AppState>().shell.lock().unwrap() = shell;
 
     // Never leave the user without a window if the page is slow to load.
     let late = window.clone();
@@ -318,7 +372,128 @@ fn build_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
-// ---- updates ------------------------------------------------------------------------------------------
+// ---- local files ---------------------------------------------------------------------------------
+
+/// The desktop's native services for the front: dialogs, the file manager, the recents list.
+struct Host {
+    app: AppHandle,
+}
+
+impl DesktopHost for Host {
+    fn pick_open(&self) -> Option<PathBuf> {
+        self.app
+            .dialog()
+            .file()
+            .add_filter("Carnet document", &["carnet"])
+            .blocking_pick_file()?
+            .into_path()
+            .ok()
+    }
+
+    fn pick_save(&self, suggested_name: &str) -> Option<PathBuf> {
+        let path = self
+            .app
+            .dialog()
+            .file()
+            .set_file_name(suggested_name)
+            .add_filter("Carnet document", &["carnet"])
+            .blocking_save_file()?
+            .into_path()
+            .ok()?;
+        Some(with_extension(path))
+    }
+
+    fn reveal(&self, path: &Path) {
+        let _ = self.app.opener().reveal_item_in_dir(path);
+    }
+
+    fn recents_changed(&self, paths: &[PathBuf]) {
+        let files = paths.to_vec();
+        let _ = update_settings(&self.app, |s| s.files = files);
+    }
+}
+
+fn with_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("carnet")) {
+        path
+    } else {
+        let mut name = path.into_os_string();
+        name.push(".carnet");
+        PathBuf::from(name)
+    }
+}
+
+/// The first `.carnet` argument (file association, command line), resolved against `cwd` if relative.
+fn file_arg(args: &[String], cwd: Option<&str>) -> Option<PathBuf> {
+    args.iter().find_map(|a| {
+        let p = PathBuf::from(a);
+        if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("carnet")) {
+            return None;
+        }
+        Some(match cwd {
+            Some(dir) if p.is_relative() => Path::new(dir).join(p),
+            _ => p,
+        })
+    })
+}
+
+/// Show an error in a native dialog (without blocking the caller).
+fn report(app: &AppHandle, text: &str) {
+    app.dialog()
+        .message(text)
+        .title("Carnet")
+        .kind(MessageDialogKind::Error)
+        .show(|_| {});
+}
+
+/// Open a `.carnet` file (argument or file association) and show its root page.
+fn open_file(app: &AppHandle, path: PathBuf) {
+    let state = app.state::<AppState>();
+    let root = match state.front.open_path(&path) {
+        Ok(root) => root,
+        Err(e) => return report(app, &e),
+    };
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    let on_front = window
+        .url()
+        .is_ok_and(|u| core::same_origin(&u, &state.front_origin));
+    if on_front {
+        go_page(&window, &root);
+    } else {
+        *state.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(root);
+        go_front(&window);
+    }
+}
+
+fn static_dir(app: &AppHandle) -> Option<PathBuf> {
+    // Bundled: the web app copied into the resources by CI. Dev: the server build's output.
+    let bundled = app.path().resource_dir().ok()?.join("web");
+    if bundled.join("index.html").is_file() {
+        return Some(bundled);
+    }
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../carnet/static");
+    dev.join("index.html").is_file().then_some(dev)
+}
+
+/// Re-ask the server every 30 s while the front runs without it.
+fn watch_server(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(30));
+        let state = app.state::<AppState>();
+        if !state.offline.load(Ordering::SeqCst) {
+            continue;
+        }
+        let Some(base) = state.server() else { continue };
+        if check(&base).is_ok() {
+            state.front.set_server(Some(core::display(&base)));
+            state.offline.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+// ---- updates ------------------------------------------------------------------------------------
 
 /// How often a running app looks for a new release.
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -395,7 +570,10 @@ fn watch_updates(app: AppHandle) {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(path) = file_arg(&args, Some(cwd.as_str())) {
+                open_file(app, path);
+            }
             if let Some(w) = app.get_webview_window(MAIN) {
                 let _ = w.unminimize();
                 let _ = w.show();
@@ -410,19 +588,50 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(AppState {
-            server: Mutex::new(None),
-            shell: Mutex::new(None),
-            shown: AtomicBool::new(false),
-        })
-        .invoke_handler(tauri::generate_handler![boot, connect, back])
+        .invoke_handler(tauri::generate_handler![boot, connect, use_local, back])
         .setup(|app| {
-            let handle = app.handle();
-            let saved = load_settings(handle)
-                .server
-                .and_then(|s| core::normalize(&s).ok());
-            *handle.state::<AppState>().server.lock().unwrap() = saved;
-            build_main(handle)?;
+            let handle = app.handle().clone();
+            let saved = load_settings(&handle);
+            let server = saved.server.as_deref().and_then(|s| core::normalize(s).ok());
+            let direct = server.is_none() && saved.local_only;
+
+            let front = Front::start(FrontConfig {
+                server: server.as_ref().map(core::display),
+                static_dir: static_dir(&handle),
+                recents: saved.files,
+                allow_paths: false,
+                port: 0,
+                host: Arc::new(Host { app: handle.clone() }),
+            })?;
+            let mut front_origin = Url::parse(&front.url())?;
+            front_origin.set_query(None);
+            front_origin.set_path("/");
+            let shell = Url::parse(if cfg!(windows) {
+                "http://tauri.localhost/"
+            } else {
+                "tauri://localhost/"
+            })?;
+            let args: Vec<String> = std::env::args().collect();
+            let argv_file = file_arg(&args, None);
+            handle.manage(AppState {
+                front,
+                front_origin,
+                shell,
+                server: Mutex::new(server),
+                offline: AtomicBool::new(false),
+                shown: AtomicBool::new(false),
+                pending: Mutex::new(None),
+            });
+            if let Some(path) = argv_file {
+                // Before the window exists: the page opens once the front has loaded.
+                let state = handle.state::<AppState>();
+                match state.front.open_path(&path) {
+                    Ok(root) => *state.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(root),
+                    Err(e) => report(&handle, &e),
+                }
+            }
+            build_main(&handle, direct)?;
+            watch_server(handle.clone());
             watch_updates(handle.clone());
             Ok(())
         })

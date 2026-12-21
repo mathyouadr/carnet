@@ -12,4 +12,7 @@ data/
 web/node_modules/
 # the web app is built by `cd web && npm ci && npm run build` (or by the Dockerfile)
 carnet/static/
+# the desktop bundles the web app here: CI copies carnet/static in (only the placeholder is tracked)
+desktop/src-tauri/resources/web/*
+!desktop/src-tauri/resources/web/.gitkeep
 .superpowers/

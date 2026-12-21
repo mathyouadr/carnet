@@ -3,10 +3,10 @@ name: Desktop
 on:
   push:
     branches: [main]
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "web/**", "carnet/static/**", ".github/workflows/desktop.yml"]
     tags: ["desktop-v*"]
   pull_request:
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "web/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -74,6 +74,14 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci --no-audit --no-fund
+      # The web app is bundled into the app (local .carnet files work without a server).
+      - name: Web app
+        run: cd ../web && npm ci --no-audit --no-fund && npm run build
+      - name: Copy the web app into the resources
+        run: |
+          rm -rf src-tauri/resources/web && mkdir -p src-tauri/resources/web
+          cp -r ../carnet/static/. src-tauri/resources/web/
+          test -f src-tauri/resources/web/index.html
       - name: Clippy
         run: cargo clippy -p carnet-desktop --locked -- -D warnings
       - name: Build
