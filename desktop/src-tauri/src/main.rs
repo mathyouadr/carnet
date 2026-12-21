@@ -84,8 +84,6 @@ struct AppState {
     shell: Url,
     /// The configured server's base address (kept while it is down).
     server: Mutex<Option<Url>>,
-    /// The configured server didn't answer: the front runs local-only and retries.
-    offline: AtomicBool,
     /// The window was shown once (the window stays hidden until then).
     shown: AtomicBool,
     /// Root page of a file to open once the front has loaded.
@@ -110,10 +108,20 @@ fn settings_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn load_settings(app: &AppHandle) -> Settings {
-    settings_path(app)
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let Some(path) = settings_path(app) else {
+        return Settings::default();
+    };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Settings::default();
+    };
+    match serde_json::from_str(&text) {
+        Ok(settings) => settings,
+        Err(_) => {
+            // unreadable: keep it aside for a look instead of overwriting it with defaults
+            let _ = fs::rename(&path, path.with_extension("json.bad"));
+            Settings::default()
+        }
+    }
 }
 
 fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
@@ -229,8 +237,9 @@ async fn boot(app: AppHandle, window: WebviewWindow, settings: bool) -> Screen {
         .await
         .unwrap_or(false);
     let state = app.state::<AppState>();
-    state.offline.store(!up, Ordering::SeqCst);
-    state.front.set_server(up.then(|| core::display(&base)));
+    // the server stays configured when it doesn't answer: the front runs local-only and its watcher re-probes it
+    state.front.set_server(Some(core::display(&base)));
+    state.front.set_reachable(up);
     go_front(&window);
     Screen::Opening {
         server: Some(core::display(&base)),
@@ -253,8 +262,8 @@ async fn connect(app: AppHandle, window: WebviewWindow, address: String) -> Resu
     })?;
     let state = app.state::<AppState>();
     *state.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(base.clone());
-    state.offline.store(false, Ordering::SeqCst);
     state.front.set_server(Some(shown.clone()));
+    state.front.set_reachable(true);
     go_front(&window);
     Ok(Screen::Opening {
         server: Some(shown),
@@ -271,8 +280,8 @@ fn use_local(app: AppHandle, window: WebviewWindow) -> Result<Screen, String> {
     })?;
     let state = app.state::<AppState>();
     *state.server.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    state.offline.store(false, Ordering::SeqCst);
     state.front.set_server(None);
+    state.front.set_reachable(true);
     go_front(&window);
     Ok(Screen::Opening { server: None })
 }
@@ -477,22 +486,6 @@ fn static_dir(app: &AppHandle) -> Option<PathBuf> {
     dev.join("index.html").is_file().then_some(dev)
 }
 
-/// Re-ask the server every 30 s while the front runs without it.
-fn watch_server(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(30));
-        let state = app.state::<AppState>();
-        if !state.offline.load(Ordering::SeqCst) {
-            continue;
-        }
-        let Some(base) = state.server() else { continue };
-        if check(&base).is_ok() {
-            state.front.set_server(Some(core::display(&base)));
-            state.offline.store(false, Ordering::SeqCst);
-        }
-    });
-}
-
 // ---- updates ------------------------------------------------------------------------------------
 
 /// How often a running app looks for a new release.
@@ -618,7 +611,6 @@ fn main() {
                 front_origin,
                 shell,
                 server: Mutex::new(server),
-                offline: AtomicBool::new(false),
                 shown: AtomicBool::new(false),
                 pending: Mutex::new(None),
             });
@@ -631,7 +623,6 @@ fn main() {
                 }
             }
             build_main(&handle, direct)?;
-            watch_server(handle.clone());
             watch_updates(handle.clone());
             Ok(())
         })

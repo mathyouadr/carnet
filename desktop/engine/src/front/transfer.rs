@@ -306,6 +306,10 @@ fn send_inner(sh: &Shared, cookie: Option<&str>, b: &Bundle, created_root: &mut 
             body["schema"] = remap(&p["schema"], &pages, &files);
             body["views"] = remap(&p["views"], &pages, &files);
         }
+        // the server toggles a favourite on with any truthy value (it takes the next position in the list)
+        if !p["favorite"].is_null() {
+            body["favorite"] = json!(true);
+        }
         let new = &pages[old];
         ok_json(proxy::server_json(sh, "POST", &format!("/api/pages/{new}"), cookie, Some(&body)))?;
     }

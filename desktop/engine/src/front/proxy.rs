@@ -102,6 +102,7 @@ fn rewrite_location(base: &str, loc: &str) -> String {
 
 fn send(
     sh: &Shared,
+    agent: &ureq::Agent,
     method: &str,
     url: &str,
     headers: &[(String, String)],
@@ -112,25 +113,34 @@ fn send(
         b = b.header(k.as_str(), v.as_str());
     }
     let res = match body {
-        Upload::None => sh.agent.run(b.body(()).map_err(|e| e.to_string())?),
-        Upload::Bytes(v) => sh.agent.run(b.body(v).map_err(|e| e.to_string())?),
+        Upload::None => agent.run(b.body(()).map_err(|e| e.to_string())?),
+        Upload::Bytes(v) => agent.run(b.body(v).map_err(|e| e.to_string())?),
         Upload::Stream(r) => {
             let sb = ureq::SendBody::from_reader(r);
-            sh.agent.run(b.body(sb).map_err(|e| e.to_string())?)
+            agent.run(b.body(sb).map_err(|e| e.to_string())?)
         }
     };
-    res.map_err(|e| e.to_string())
+    // a transport error: the server doesn't answer, so it is down until the watcher sees it again
+    res.map_err(|e| {
+        sh.mark_down();
+        e.to_string()
+    })
 }
 
 /// Proxy one browser request to the server. `buffered` is a body the caller already read (and maybe changed).
-pub(crate) fn proxy(
+pub(crate) fn proxy(sh: &Shared, req: &mut tiny_http::Request, inc: &Inc, buffered: Option<Vec<u8>>) -> Reply {
+    proxy_checked(sh, req, inc, buffered).unwrap_or_else(|_| super::http::err(502, "the server can't be reached"))
+}
+
+/// Proxy one browser request to the server; `Err` when the server doesn't answer (it is marked down by then).
+pub(crate) fn proxy_checked(
     sh: &Shared,
     req: &mut tiny_http::Request,
     inc: &Inc,
     buffered: Option<Vec<u8>>,
-) -> Reply {
+) -> Result<Reply, ()> {
     let Some(base) = sh.server() else {
-        return super::http::err(404, "not found");
+        return Ok(super::http::err(404, "not found"));
     };
     let mut url = format!("{base}{}", inc.path);
     if !inc.raw_query.is_empty() {
@@ -141,15 +151,15 @@ pub(crate) fn proxy(
         && (inc.header("Content-Length").is_some() || inc.header("Transfer-Encoding").is_some());
     let headers = forward_headers(sh, &base, inc, has_body || buffered.is_some());
     let res = if let Some(v) = buffered {
-        send(sh, &inc.method, &url, &headers, Upload::Bytes(v))
+        send(sh, &sh.agent, &inc.method, &url, &headers, Upload::Bytes(v))
     } else if has_body {
-        send(sh, &inc.method, &url, &headers, Upload::Stream(req.as_reader()))
+        send(sh, &sh.agent, &inc.method, &url, &headers, Upload::Stream(req.as_reader()))
     } else {
-        send(sh, &inc.method, &url, &headers, Upload::None)
+        send(sh, &sh.agent, &inc.method, &url, &headers, Upload::None)
     };
     let resp = match res {
         Ok(r) => r,
-        Err(_) => return super::http::err(502, "the server can't be reached"),
+        Err(_) => return Err(()),
     };
     let status = resp.status().as_u16();
     let mut out_headers: Vec<(String, String)> = vec![];
@@ -183,16 +193,16 @@ pub(crate) fn proxy(
         match body.with_config().limit(64 << 20).read_to_vec() {
             Ok(bytes) => {
                 let page = ui::server_page(sh, &bytes);
-                return Reply { status, headers: out_headers, body: Body::Bytes(page) };
+                return Ok(Reply { status, headers: out_headers, body: Body::Bytes(page) });
             }
-            Err(_) => return super::http::err(502, "the server's page can't be read"),
+            Err(_) => return Ok(super::http::err(502, "the server's page can't be read")),
         }
     }
-    Reply {
+    Ok(Reply {
         status,
         headers: out_headers,
         body: Body::Reader(Box::new(body.into_reader()), len),
-    }
+    })
 }
 
 /// A buffered call to the server, with the browser's cookie. Returns the status and the parsed JSON (`Null`
@@ -229,8 +239,11 @@ pub(crate) fn server_raw(
         headers.push(("Cookie".into(), c.to_string()));
     }
     let url = format!("{base}{path}");
+    // small calls get the short timeouts; an upload of a file keeps the long ones (its headers come after the body)
+    let agent = if body.as_ref().is_none_or(|b| b.len() <= 1 << 20) { &sh.quick } else { &sh.agent };
     let resp = send(
         sh,
+        agent,
         method,
         &url,
         &headers,

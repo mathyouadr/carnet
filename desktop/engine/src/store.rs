@@ -192,10 +192,14 @@ impl<'a> Store<'a> {
         let out = f();
         self.depth.set(0);
         match out {
-            Ok(v) => {
-                self.c.execute_batch("COMMIT")?;
-                Ok(v)
-            }
+            Ok(v) => match self.c.execute_batch("COMMIT") {
+                Ok(()) => Ok(v),
+                Err(e) => {
+                    // a failed commit leaves the transaction open: close it, so the connection is usable again
+                    let _ = self.c.execute_batch("ROLLBACK");
+                    Err(e.into())
+                }
+            },
             Err(e) => {
                 let _ = self.c.execute_batch("ROLLBACK");
                 Err(e)

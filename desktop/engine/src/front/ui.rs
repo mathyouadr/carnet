@@ -20,7 +20,7 @@ pub(crate) fn local_info(sh: &Shared) -> Value {
             })
         })
         .collect();
-    json!({ "files": files, "server": sh.server().is_some() })
+    json!({ "files": files, "server": sh.configured().is_some() })
 }
 
 /// The `info` of a bootstrap built without a server (what `server.py` would answer, minus the server features).
@@ -148,7 +148,8 @@ pub(crate) fn local_index(sh: &Shared) -> Option<Reply> {
 pub(crate) fn local_static(sh: &Shared, path: &str) -> Option<Reply> {
     let dir = sh.static_dir.as_ref()?.canonicalize().ok()?;
     let rel = path.trim_start_matches('/');
-    if rel.is_empty() || rel.contains("..") {
+    // index.html is a template: the page is rendered by `local_index`, never served raw
+    if rel.is_empty() || rel == "index.html" || rel.contains("..") {
         return None;
     }
     let f = dir.join(rel).canonicalize().ok()?;

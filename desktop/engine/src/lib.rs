@@ -145,7 +145,7 @@ impl Engine {
         })
     }
 
-    /// A new file with its root page. An existing file is never overwritten.
+    /// A new file with its root page. An existing file is never overwritten; a failed create leaves no file.
     pub fn create(path: &Path, title: &str, icon: &str) -> Result<Engine, EngineError> {
         if path.exists() {
             return Err(EngineError::Exists(format!(
@@ -153,43 +153,50 @@ impl Engine {
                 path.display()
             )));
         }
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        schema::configure(&conn)?;
-        schema::init(&conn)?;
-        let st = Store::new(&conn);
-        let root = st
-            .tx(|| {
-                let mut d = serde_json::Map::new();
-                d.insert("title".into(), json!(title));
-                d.insert("icon".into(), json!(icon));
-                let page = st.create(&d)?;
-                let id = page["id"].as_str().unwrap_or_default().to_string();
-                st.ex(
-                    "INSERT INTO meta(key, value) VALUES ('format', ?1)",
-                    [schema::FORMAT],
-                )?;
-                st.ex(
-                    "INSERT INTO meta(key, value) VALUES ('format_version', ?1)",
-                    [schema::FORMAT_VERSION],
-                )?;
-                st.ex(
-                    "INSERT INTO meta(key, value) VALUES ('root', ?1)",
-                    [id.as_str()],
-                )?;
-                Ok(id)
+        let made = (|| -> Result<Engine, EngineError> {
+            let conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            schema::configure(&conn)?;
+            schema::init(&conn)?;
+            let root = {
+                let st = Store::new(&conn);
+                st.tx(|| {
+                    let mut d = serde_json::Map::new();
+                    d.insert("title".into(), json!(title));
+                    d.insert("icon".into(), json!(icon));
+                    let page = st.create(&d)?;
+                    let id = page["id"].as_str().unwrap_or_default().to_string();
+                    st.ex(
+                        "INSERT INTO meta(key, value) VALUES ('format', ?1)",
+                        [schema::FORMAT],
+                    )?;
+                    st.ex(
+                        "INSERT INTO meta(key, value) VALUES ('format_version', ?1)",
+                        [schema::FORMAT_VERSION],
+                    )?;
+                    st.ex(
+                        "INSERT INTO meta(key, value) VALUES ('root', ?1)",
+                        [id.as_str()],
+                    )?;
+                    Ok(id)
+                })
+                .map_err(|e| EngineError::Db(format!("{e:?}")))?
+            };
+            Ok(Engine {
+                db: Arc::new(Mutex::new(conn)),
+                path: path.to_path_buf(),
+                root,
+                max_upload: DEFAULT_MAX_UPLOAD,
             })
-            .map_err(|e| EngineError::Db(format!("{e:?}")))?;
-        Ok(Engine {
-            db: Arc::new(Mutex::new(conn)),
-            path: path.to_path_buf(),
-            root,
-            max_upload: DEFAULT_MAX_UPLOAD,
-        })
+        })();
+        if made.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        made
     }
 
     /// Change the upload cap (bytes).
@@ -202,11 +209,10 @@ impl Engine {
         &self.path
     }
 
-    /// Where an upload is spooled before it is stored: next to the file, so the rename-free copy stays on one disk.
+    /// Where an upload is spooled before it is stored: in the OS temp dir (removed by its guard, see `files::Spool`);
+    /// the database file is never littered with spool files.
     pub(crate) fn spool_path(&self) -> PathBuf {
-        let mut p = self.path.clone().into_os_string();
-        p.push(format!(".upload-{}", util::new_id(8)));
-        PathBuf::from(p)
+        std::env::temp_dir().join(format!("carnet-upload-{}.part", util::new_id(12)))
     }
 
     pub fn root(&self) -> String {
@@ -254,35 +260,38 @@ impl Engine {
                 path.display()
             )));
         }
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        schema::configure(&conn)?;
-        schema::init(&conn)?;
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES ('format', ?1)",
-            [schema::FORMAT],
-        )?;
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES ('format_version', ?1)",
-            [schema::FORMAT_VERSION],
-        )?;
-        conn.execute("INSERT INTO meta(key, value) VALUES ('root', ?1)", [root.as_str()])?;
-        let eng = Engine {
-            db: Arc::new(Mutex::new(conn)),
-            path: path.to_path_buf(),
-            root,
-            max_upload: DEFAULT_MAX_UPLOAD,
-        };
-        if let Err(e) = eng.import_bundle(b, None) {
-            drop(eng);
+        let made = (|| -> Result<Engine, EngineError> {
+            let conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            schema::configure(&conn)?;
+            schema::init(&conn)?;
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES ('format', ?1)",
+                [schema::FORMAT],
+            )?;
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES ('format_version', ?1)",
+                [schema::FORMAT_VERSION],
+            )?;
+            conn.execute("INSERT INTO meta(key, value) VALUES ('root', ?1)", [root.as_str()])?;
+            let eng = Engine {
+                db: Arc::new(Mutex::new(conn)),
+                path: path.to_path_buf(),
+                root: root.clone(),
+                max_upload: DEFAULT_MAX_UPLOAD,
+            };
+            eng.import_bundle(b, None)?;
+            Ok(eng)
+        })();
+        // a failed import leaves no file behind
+        if made.is_err() {
             let _ = std::fs::remove_file(path);
-            return Err(e);
         }
-        Ok(eng)
+        made
     }
 
     pub fn owns_file(&self, file_id: &str) -> bool {

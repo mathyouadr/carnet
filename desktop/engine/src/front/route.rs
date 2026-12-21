@@ -26,7 +26,16 @@ pub(crate) fn serve(sh: &Arc<Shared>, mut req: tiny_http::Request) {
         headers,
     };
     let head = inc.method == "HEAD";
-    let reply = dispatch(sh, &mut req, &inc);
+    let write = !matches!(inc.method.as_str(), "GET" | "HEAD");
+    // a file deleted since the last request goes missing before anything is answered from it
+    if inc.path.starts_with("/api/") || inc.path.starts_with("/files/") {
+        sh.sweep();
+    }
+    let mut reply = dispatch(sh, &mut req, &inc);
+    // a failed write may be the file's disappearance: when a file is gone, the answer says so
+    if reply.status == 500 && write && sh.sweep() {
+        reply = gone();
+    }
     http::write_reply(req, reply, head);
 }
 
@@ -451,6 +460,7 @@ fn ai(sh: &Arc<Shared>, req: &mut tiny_http::Request, inc: &Inc) -> Reply {
 }
 
 /// The results of a list from the server and from every open file, concatenated (`limit` cuts the total).
+/// A server that doesn't answer leaves its results out: the files still list.
 fn merged_results(sh: &Arc<Shared>, inc: &Inc, cookie: Option<&str>, key: &str, limit: Option<usize>) -> Reply {
     let mut out: Vec<Value> = vec![];
     let path = inc.path.clone();
@@ -459,7 +469,7 @@ fn merged_results(sh: &Arc<Shared>, inc: &Inc, cookie: Option<&str>, key: &str, 
         match proxy::server_json(sh, "GET", &format!("{path}{q}"), cookie, None) {
             Ok((200, v)) => out.extend(v[key].as_array().cloned().unwrap_or_default()),
             Ok((status, v)) => return http::json(status, &v),
-            Err(_) => return http::err(502, "the server can't be reached"),
+            Err(_) => {}
         }
     }
     sh.refresh();
@@ -485,9 +495,10 @@ fn merged_graph(sh: &Arc<Shared>, inc: &Inc, cookie: Option<&str>) -> Reply {
                 links.extend(v["links"].as_array().cloned().unwrap_or_default());
             }
             Ok((status, v)) => return http::json(status, &v),
-            Err(_) => return http::err(502, "the server can't be reached"),
+            Err(_) => {}
         }
     }
+    sh.refresh();
     for (_, eng) in sh.engines() {
         if let Some(e) = eng {
             let (_, v) = engine_json(&e, "GET", &inc.path, &inc.query);
@@ -504,7 +515,7 @@ fn trash_empty(sh: &Arc<Shared>, cookie: Option<&str>) -> Reply {
         match proxy::server_json(sh, "POST", "/api/trash/empty", cookie, None) {
             Ok((200, v)) => deleted += v["deleted"].as_u64().unwrap_or(0),
             Ok((status, v)) => return http::json(status, &v),
-            Err(_) => return http::err(502, "the server can't be reached"),
+            Err(_) => {}
         }
     }
     sh.refresh();
@@ -561,7 +572,8 @@ fn favorites(sh: &Arc<Shared>, req: &mut tiny_http::Request, inc: &Inc) -> Reply
     http::json(200, &json!({ "ok": true }))
 }
 
-/// The bootstrap: the server's (if any) with every open file's tree appended, and `info.local`.
+/// The bootstrap: the server's (if any) with every open file's tree appended, and `info.local`. A server that
+/// doesn't answer leaves the bootstrap to the local files alone (its `info.local.server` stays set).
 fn bootstrap(sh: &Arc<Shared>, cookie: Option<&str>) -> Reply {
     sh.refresh();
     let mut local_tree: Vec<Value> = vec![];
@@ -574,13 +586,11 @@ fn bootstrap(sh: &Arc<Shared>, cookie: Option<&str>) -> Reply {
         }
     }
     let local = ui::local_info(sh);
-    if sh.server().is_none() {
-        let mut info = ui::local_only_info(sh);
-        info["local"] = local;
-        return http::json(200, &json!({ "info": info, "settings": {}, "tree": local_tree }));
-    }
-    match proxy::server_json(sh, "GET", "/api/bootstrap", cookie, None) {
-        Ok((200, mut v)) => {
+    if sh.server().is_some() {
+        if let Ok((status, mut v)) = proxy::server_json(sh, "GET", "/api/bootstrap", cookie, None) {
+            if status != 200 {
+                return http::json(status, &v);
+            }
             let mut tree = v["tree"].as_array().cloned().unwrap_or_default();
             tree.extend(local_tree);
             v["tree"] = Value::Array(tree);
@@ -588,11 +598,12 @@ fn bootstrap(sh: &Arc<Shared>, cookie: Option<&str>) -> Reply {
                 v["info"] = json!({});
             }
             v["info"]["local"] = local;
-            http::json(200, &v)
+            return http::json(200, &v);
         }
-        Ok((status, v)) => http::json(status, &v),
-        Err(_) => http::err(502, "the server can't be reached"),
     }
+    let mut info = ui::local_only_info(sh);
+    info["local"] = local;
+    http::json(200, &json!({ "info": info, "settings": {}, "tree": local_tree }))
 }
 
 fn ui(sh: &Arc<Shared>, req: &mut tiny_http::Request, inc: &Inc) -> Reply {
@@ -600,7 +611,10 @@ fn ui(sh: &Arc<Shared>, req: &mut tiny_http::Request, inc: &Inc) -> Reply {
         return http::err(405, "method not allowed");
     }
     if sh.server().is_some() {
-        return proxy::proxy(sh, req, inc, None);
+        if let Ok(r) = proxy::proxy_checked(sh, req, inc, None) {
+            return r;
+        }
+        // the server didn't answer: the bundled app serves the page instead
     }
     if matches!(inc.path.as_str(), "/sw.js" | "/sw-lib.js") {
         return http::err(404, "not found");

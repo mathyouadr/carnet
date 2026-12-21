@@ -3,5 +3,5 @@
   "identifier": "shell",
   "description": "The bundled start screen only. The remote Carnet page never gets IPC access (no `remote` entry).",
   "windows": ["main"],
-  "permissions": ["core:event:default"]
+  "permissions": ["core:event:default", "allow-boot", "allow-connect", "allow-use-local", "allow-back"]
 }

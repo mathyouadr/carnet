@@ -1,35 +1,11 @@
 //! The list of open `.carnet` files and the `/api/local/*` routes (native dialogs, transfers).
 
-use super::{http, transfer, OpenFile, Shared};
+use super::{http, transfer, Shared};
 use crate::{Body, Engine, EngineResponse as Reply};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const EXT: &str = "carnet";
-
-/// Reopen one recent file at start; a file that can't be opened stays in the list, as missing.
-pub(crate) fn open_recent(sh: &Shared, p: PathBuf) {
-    match Engine::open(&p) {
-        Ok(e) => {
-            let _ = sh.attach(p, e);
-        }
-        Err(_) => {
-            let mut files = sh.files();
-            if files.iter().any(|f| f.path == p) {
-                return;
-            }
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            files.push(OpenFile {
-                key: crate::util::new_id(12),
-                path: p,
-                name,
-                root: String::new(),
-                engine: None,
-                known: vec![],
-            });
-        }
-    }
-}
 
 /// Open a file by path (native dialog, command line, file association). Returns (key, root page id).
 pub(crate) fn open_path(sh: &Shared, p: PathBuf) -> Result<(String, String), String> {
