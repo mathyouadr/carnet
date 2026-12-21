@@ -135,6 +135,18 @@ With `CARNET_MD_FOLDERS=Name=/path`, the pages of a Markdown folder show up in `
 Their ids start with `md`. `?format=markdown` returns the file itself; `/api/pages/{id}/export.md` works for them too. Any POST / DELETE on them, or creating a page
 inside them, answers **403**: edit the file instead.
 
+## Markdown conversion
+
+Owner routes, **not** gated by AI and never on the share entry (`/s/{token}/api/convert/…` is **404**). Used by the
+desktop app for local `.carnet` files; same auth, Host and cross-site rules as the other POST routes, body up to 32 MB (**413**).
+
+| Method | Path | Body → result |
+|---|---|---|
+| POST | `/api/convert/markdown` | `{blocks: Block[]}` → `{markdown}` (`markdown.to_markdown`) |
+| POST | `/api/convert/blocks` | `{markdown}` → `{blocks}` (`markdown.to_blocks`, same parser as `markdown` on `/api/pages`) |
+
+400 `invalid_request` when `blocks` is not a list of objects or `markdown` is not a string (or the body is not a JSON object).
+
 ## AI assistant
 
 Only when `CARNET_AI_URL` is set (otherwise **404**). `/api/bootstrap` → `info.ai = {enabled, name}`; the endpoint URL
@@ -142,9 +154,15 @@ and key are never sent to the browser.
 
 | Method | Path | Body → result |
 |---|---|---|
-| POST | `/api/ai` | `{page_id, command, prompt?, selection: Block[], context: Block[], history?: [{role, content}]}` → `text/event-stream` |
+| POST | `/api/ai` | `{page_id \| page_title, command, prompt?, selection: Block[], context: Block[], history?: [{role, content}]}` → `text/event-stream` |
 | POST | `/api/ai/blocks` | `{markdown}` → `{blocks}` (same parser as `markdown` on `/api/pages`) |
-| POST | `/api/ai/layout` | `{page_id, blocks: [{id, type, level?, bold?, text}]}` → `text/event-stream` (deltas of a JSON text `{"titles": [{id, level, role}]}`) |
+| POST | `/api/ai/layout` | `{page_id \| page_title, blocks: [{id, type, level?, bold?, text}]}` → `text/event-stream` (deltas of a JSON text `{"titles": [{id, level, role}]}`) |
+| POST | `/api/ai/chat` | `{page_id \| page_title, message, context?: Block[], history?, model?}` → `text/event-stream` |
+
+`page_title` (1–500 characters, a string) names a page the server does not store (a local `.carnet` file). It is used
+only when `page_id` is missing or empty; a missing or blank `page_title` with no `page_id` keeps the 404 `not_found`
+of before, and a non-string or over-long `page_title` is **400** `invalid_request`. With `page_id`, `page_title` is
+ignored. For `/api/ai/chat` the title appears in the prompt with the page `context`.
 
 `command`: `improve`, `fix`, `shorter`, `longer`, `simplify`, `explain`, `translate_fr`, `translate_en`, `summarize`
 (about the selection), `continue`, `summarize_page`, `action_items`, `custom` (needs `prompt`). For `custom` and

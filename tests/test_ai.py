@@ -499,6 +499,81 @@ class AIHTTPTests(ServerCase):
                          {"error": "markdown_expected"})
 
 
+class StandInTitleTests(ServerCase):
+    """Local pages have no server page: /api/ai, /api/ai/chat and /api/ai/layout take a page_title instead."""
+
+    def make_config(self):
+        self.up = FakeUpstream()
+        return {"ai_url": f"http://127.0.0.1:{self.up.port}/v1", "ai_models": "Haiku=carnet;Sonnet=carnet-sonnet",
+                "ai_layout_model": "Sonnet"}
+
+    def tearDown(self):
+        super().tearDown()
+        self.up.stop()
+
+    def post(self, path, body):
+        st, _, blob = self.raw("POST", path, body)
+        return st, blob
+
+    def upstream_text(self):
+        return json.dumps(self.up.requests[-1]["body"], ensure_ascii=False)
+
+    def test_ai_uses_page_title_without_page_id(self):
+        st, blob = self.post("/api/ai", {"command": "fix", "selection": PARA, "context": [],
+                                         "page_title": "Cours Réseaux"})
+        self.assertEqual(st, 200)
+        self.assertEqual(sse_events(blob)[-1], {"done": True})
+        self.assertIn("Cours Réseaux", self.upstream_text())
+
+    def test_ai_without_page_id_or_title_keeps_404(self):
+        self.assertEqual(self.post("/api/ai", {"command": "fix", "selection": PARA, "context": []})[0], 404)
+        self.assertEqual(self.post("/api/ai", {"command": "fix", "selection": PARA, "context": [],
+                                               "page_title": "   "})[0], 404)
+        self.assertEqual(self.up.requests, [])
+
+    def test_bad_page_title_is_400(self):
+        for bad in ("x" * 501, 12, ["a"]):
+            st, _ = self.post("/api/ai", {"command": "fix", "selection": PARA, "context": [], "page_title": bad})
+            self.assertEqual(st, 400, bad)
+            st, _ = self.post("/api/ai/chat", {"message": "q", "page_title": bad})
+            self.assertEqual(st, 400, bad)
+            st, _ = self.post("/api/ai/layout", {"blocks": [{"id": "a", "text": "x"}], "page_title": bad})
+            self.assertEqual(st, 400, bad)
+        self.assertEqual(self.up.requests, [])
+
+    def test_500_chars_is_accepted(self):
+        st, _ = self.post("/api/ai/chat", {"message": "q", "page_title": "t" * 500})
+        self.assertEqual(st, 200)
+
+    def test_page_id_wins_over_page_title(self):
+        _, _, b = self.raw("POST", "/api/pages", {"title": "Vraie page", "markdown": "Salut"})
+        pid = json.loads(b)["id"]
+        st, _ = self.post("/api/ai/chat", {"page_id": pid, "message": "q", "context": PARA, "page_title": "Autre titre"})
+        self.assertEqual(st, 200)
+        self.assertIn("Vraie page", self.upstream_text())
+        self.assertNotIn("Autre titre", self.upstream_text())
+
+    def test_chat_without_page_id_or_title_still_works(self):
+        st, _ = self.post("/api/ai/chat", {"message": "q"})
+        self.assertEqual(st, 200)
+
+    def test_chat_uses_page_title(self):
+        st, _ = self.post("/api/ai/chat", {"message": "q", "context": PARA, "page_title": "Notes locales"})
+        self.assertEqual(st, 200)
+        self.assertIn("Notes locales", self.upstream_text())
+
+    def test_layout_uses_page_title(self):
+        self.up.script = ['{"titles":[]}']
+        st, _ = self.post("/api/ai/layout", {"blocks": [{"id": "a", "text": "x"}], "page_title": "Fichier"})
+        self.assertEqual(st, 200)
+        self.assertIn("Fichier", self.upstream_text())
+        self.assertEqual(self.up.requests[-1]["body"]["model"], "carnet-sonnet")
+
+    def test_layout_without_page_id_or_title_keeps_404(self):
+        st, _ = self.post("/api/ai/layout", {"blocks": [{"id": "a", "text": "x"}]})
+        self.assertEqual(st, 404)
+
+
 class AIDisabledTests(ServerCase):
     def test_disabled_404(self):
         _, _, b = self.raw("POST", "/api/pages", {"title": "P"})

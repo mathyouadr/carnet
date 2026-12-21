@@ -448,6 +448,10 @@ class Handler(BaseHTTPRequestHandler):
                 upload = path in ("/api/files", "/api/import") and self.headers.get("X-Carnet-Upload") == "1"
                 if not upload and ctype in ("application/x-www-form-urlencoded", "multipart/form-data", "text/plain"):
                     return self.json(415, {"error": "JSON required"})
+            if path in ("/api/convert/markdown", "/api/convert/blocks"):      # no AI needed; never on the share entry
+                if method != "POST":
+                    return self.json(405, {"error": "method not allowed"})
+                return self.convert(path)
             if path in ("/api/ai", "/api/ai/blocks", "/api/ai/chat", "/api/ai/layout"):
                 if not self.app.c.ai_enabled:
                     return self.json(404, {"error": "not found"})
@@ -801,19 +805,61 @@ class Handler(BaseHTTPRequestHandler):
             out.append({"id": h["id"], "title": h.get("title") or "", "snippet": (text or "")[:ai.HIT_CHARS]})
         return out
 
+    @staticmethod
+    def _stand_in_title(body, pid):
+        """A page the server doesn't store (a local .carnet file) names itself with ``page_title`` when no
+        ``page_id`` is given. None when there is no such title (the server page rules apply); ValueError when
+        the title is not a string of 1..500 characters."""
+        if pid:
+            return None
+        t = body.get("page_title")
+        if t is None or (isinstance(t, str) and not t.strip()):
+            return None
+        if not isinstance(t, str) or len(t) > 500:
+            raise ValueError("page_title")
+        return t
+
+    def convert(self, path):
+        """Markdown <-> blocks for the desktop app (local files): {blocks} -> {markdown}, {markdown} -> {blocks}."""
+        try:
+            body = self.read_body()
+        except (ValueError, UnicodeDecodeError) as e:
+            if "too large" in str(e):
+                return self.json(413, {"error": "request body too large"})
+            return self.json(400, {"error": f"invalid body ({e})"})
+        store = self.app.store
+        try:
+            if path == "/api/convert/markdown":
+                blocks = body.get("blocks")
+                if not isinstance(blocks, list) or not all(isinstance(b, dict) for b in blocks):
+                    raise ValueError("blocks: a list of blocks is expected")
+                titles = {r["id"]: r["title"] or "Untitled" for r in store.q("SELECT id, title FROM pages")}
+                return self.json(200, {"markdown": md.to_markdown(blocks, title_of=titles.get)})
+            text = body.get("markdown")
+            if not isinstance(text, str):
+                raise ValueError("markdown: a string is expected")
+            return self.json(200, {"blocks": md.to_blocks(text, resolve=store.resolve_title)})
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return self.json(400, {"error": "invalid_request"})
+
     def ai_stream(self):
         body = self._ai_body()
         if body is None:
             return
         pid = str(body.get("page_id") or "")
-        if self.app.folders.has(pid):
-            return self.json(403, {"error": "read_only"})
         try:
-            page = self.app.store.page(pid, with_rows=False)
-        except NotFound:
-            return self.json(404, {"error": "not_found"})
-        if pid not in self.app.store.alive_ids():
-            return self.json(403, {"error": "in_trash"})
+            local_title = self._stand_in_title(body, pid)
+        except ValueError:
+            return self.json(400, {"error": "invalid_request"})
+        if local_title is None:
+            if self.app.folders.has(pid):
+                return self.json(403, {"error": "read_only"})
+            try:
+                page = self.app.store.page(pid, with_rows=False)
+            except NotFound:
+                return self.json(404, {"error": "not_found"})
+            if pid not in self.app.store.alive_ids():
+                return self.json(403, {"error": "in_trash"})
         command = str(body.get("command") or "")
         prompt = str(body.get("prompt") or "")
         titles = {r["id"]: r["title"] or "Untitled" for r in self.app.store.q("SELECT id, title FROM pages")}
@@ -827,7 +873,8 @@ class Handler(BaseHTTPRequestHandler):
             ai.check_selection(command, selection_md)
             hits = self._related(prompt or selection_md[:300], pid) if command in ("custom", "continue") else []
             history = body.get("history") or []
-            messages = ai.build_messages(command=command, prompt=prompt, title=page.get("title") or "",
+            title = local_title if local_title is not None else (page.get("title") or "")
+            messages = ai.build_messages(command=command, prompt=prompt, title=title,
                                          selection_md=selection_md, context_md=context_md, hits=hits,
                                          history=history if isinstance(history, list) else [],
                                          extra_system=self.app.c.ai_system)
@@ -881,7 +928,11 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return
         pid = str(body.get("page_id") or "")
-        title = ""
+        try:
+            local_title = self._stand_in_title(body, pid)
+        except ValueError:
+            return self.json(400, {"error": "invalid_request"})
+        title = local_title or ""
         if pid:
             if self.app.folders.has(pid):
                 title = self.app.folders.page(pid)["title"] or ""
@@ -914,19 +965,25 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return
         pid = str(body.get("page_id") or "")
-        if self.app.folders.has(pid):
-            return self.json(403, {"error": "read_only"})
         try:
-            page = self.app.store.page(pid, with_rows=False)
-        except NotFound:
-            return self.json(404, {"error": "not_found"})
-        if pid not in self.app.store.alive_ids():
-            return self.json(403, {"error": "in_trash"})
+            local_title = self._stand_in_title(body, pid)
+        except ValueError:
+            return self.json(400, {"error": "invalid_request"})
+        if local_title is None:
+            if self.app.folders.has(pid):
+                return self.json(403, {"error": "read_only"})
+            try:
+                page = self.app.store.page(pid, with_rows=False)
+            except NotFound:
+                return self.json(404, {"error": "not_found"})
+            if pid not in self.app.store.alive_ids():
+                return self.json(403, {"error": "in_trash"})
         try:
             blocks = body.get("blocks")
             if not isinstance(blocks, list):
                 raise ValueError("blocks expected")
-            messages = ai.build_layout_messages(title=page.get("title") or "", blocks=blocks)
+            title = local_title if local_title is not None else (page.get("title") or "")
+            messages = ai.build_layout_messages(title=title, blocks=blocks)
         except (ValueError, TypeError, AttributeError):
             return self.json(400, {"error": "invalid_request"})
         self._ai_sse(messages, self.app.c.layout_model, None)
