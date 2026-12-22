@@ -30,10 +30,16 @@ export async function aiStream(
   signal: AbortSignal,
   path = "/api/ai",
 ): Promise<void> {
-  const res = await fetch(BASE + path, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req),
-    credentials: "same-origin", signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch(BASE + path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req),
+      credentials: "same-origin", signal,
+    });
+  } catch (e: any) {
+    if (signal.aborted) throw e;                 // the user stopped it: not a network failure
+    throw new AIError("unreachable");            // only the network (fetch) is reported as unreachable
+  }
   if (!res.ok || !res.body) {
     const data = await res.json().catch(() => ({}));
     throw new AIError(typeof data.error === "string" ? data.error : "unreachable", res.status);

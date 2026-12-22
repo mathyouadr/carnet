@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  canReplace, fingerprint, historyFor, askedText, isSpaceInput, selectionTooLong, AI_HISTORY_MESSAGES,
+  canReplace, fingerprint, historyFor, askedText, isSpaceInput, selectionTooLong, AI_HISTORY_MESSAGES, stopOutcome, singleFlight,
 } from "../src/editor/ai/policy.ts";
 import { mdText, mdPreview } from "../src/editor/ai/text.ts";
 
@@ -60,4 +60,24 @@ test("mdPreview shows the target of links", () => {
 test("mdText: rendered text, no block markers", () => {
   const t = mdText("## Titre\n\n- [ ] faire ceci\n- [x] fait\n> [!note] attention\n1. un\n\nTexte **gras**");
   assert.equal(t, "Titre\nfaire ceci\nfait\nattention\nun\nTexte gras");
+});
+
+test("stopping after the stream ended (answer still being checked) is not a partial answer", () => {
+  assert.deepEqual(stopOutcome(true, "Texte complet"), { partial: false, phase: "done" });
+  assert.deepEqual(stopOutcome(false, "Texte coupé"), { partial: true, phase: "done" });
+  assert.deepEqual(stopOutcome(false, ""), { partial: false, phase: "choose" });
+});
+
+test("singleFlight runs one call at a time, even when the second comes before the first ends", async () => {
+  const flight = singleFlight();
+  let runs = 0;
+  let release!: () => void;
+  const first = flight.run(async () => { runs++; await new Promise<void>((r) => { release = r; }); });
+  const second = await flight.run(async () => { runs++; });
+  assert.equal(second, false);
+  release();
+  assert.equal(await first, true);
+  assert.equal(runs, 1);
+  assert.equal(await flight.run(async () => { runs++; }), true);     // free again once the first is over
+  assert.equal(runs, 2);
 });
