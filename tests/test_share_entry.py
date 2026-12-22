@@ -922,3 +922,17 @@ class ScopeCacheTests(ShareCase):
         self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
         self.store.revoke_share(self.read_share["id"])
         self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 404)
+
+
+class GuestFileCacheTests(ShareCase):
+    def test_guest_file_is_not_cached_for_a_year(self):
+        """A browser keeping a guest's file for a year would show it after the link is revoked."""
+        st, _, body = self.edit("POST", "/api/files", headers={"X-Page-Id": self.child, "X-Filename": "a.txt"},
+                                data=b"hello")
+        url = json.loads(body)["url"]
+        st, hdrs, data = self.sreq("GET", f"/s/{self.read_tok}{url}")
+        self.assertEqual((st, data), (200, b"hello"))
+        cache = hdrs.get("Cache-Control")
+        self.assertNotIn("immutable", cache)
+        self.assertNotIn("max-age=31536000", cache)
+        self.assertIn("no-cache", cache)

@@ -852,6 +852,10 @@ class ShareHandler(srv.Handler):
         k = keyword.lower()
         if k in ("set-cookie", "server"):                  # no cookies, no server name
             return
+        if k == "cache-control" and "immutable" in str(value):
+            # the owner's file answer (server.serve_file) is cached for a year as immutable: a guest's copy must
+            # die with the link, so it is revalidated on every use instead
+            value = "private, no-cache"
         if k in _FORCED:
             self._forced.add(k)
             value = FORCED[_FORCED[k]]
