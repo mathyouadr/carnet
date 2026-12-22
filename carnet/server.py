@@ -114,6 +114,9 @@ class App:
         # the password is part of the signing key: changing it logs every session out
         self.secret = hashlib.sha256((self.store.secret("session_key") + "\0" + (config.password or "")).encode()).digest()
         self.failures: dict[str, list[float]] = {}
+        from .share import RateLimiter           # share imports this module: resolved here, when both are loaded
+        per_min = ai.rate_per_min()
+        self.ai_limits = RateLimiter(rate=per_min / 60, burst=per_min)   # AI requests per client address
         self.lock = threading.Lock()
         self.assets = self._asset_version()
 
@@ -453,6 +456,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(404, {"error": "not found"})
                 if method != "POST":
                     return self.json(405, {"error": "method not allowed"})
+                if not self.app.ai_limits.allow(self.client_ip()):
+                    return self.json(429, {"error": "too_many_requests"}, headers={"Retry-After": "60"})
                 if path == "/api/ai/chat":
                     return self.ai_chat()
                 if path == "/api/ai/layout":
@@ -838,10 +843,12 @@ class Handler(BaseHTTPRequestHandler):
         self._ai_sse(messages, None, {"selection_md": ai.clip_selection(selection_md)})
 
     def _ai_sse(self, messages, model, first):
-        """Stream the model's answer to the browser as server-sent events (one request slot while it runs)."""
+        """Stream the model's answer to the browser as server-sent events (one request slot while it runs).
+        The slot is given back when the upstream read really ends (the relay thread), not when the browser leaves."""
         if not ai.try_acquire(ai.max_concurrent()):
             return self.json(429, {"error": "too_many_requests"}, headers={"Retry-After": "5"})
-
+        stop = threading.Event()
+        owned = True
         try:
             self.close_connection = True
             self.send_response(200)
@@ -855,14 +862,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"data: " + dumps(obj).encode() + b"\n\n")
                 self.wfile.flush()
 
-            stream = ai.relay(ai.stream_chat(self.app.c, messages, "carnet-" + secrets.token_hex(8), model))
+            upstream = ai.stream_chat(self.app.c, messages, "carnet-" + secrets.token_hex(8), model, stop=stop)
+            stream = ai.relay(upstream, stop=stop, on_exit=ai.release)
+            owned = False                           # the relay thread gives the slot back
             try:
                 if first:
                     event(first)
                 for delta in stream:
                     if delta:
                         event({"delta": delta})
-                    else:                               # keepalive: a write is how a gone client shows up
+                    else:                           # keepalive: a write is how a gone client shows up
                         self.wfile.write(b": \n\n")
                         self.wfile.flush()
                 event({"done": True})
@@ -873,7 +882,9 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             log.info("AI request cancelled by the client")
         finally:
-            ai.release()
+            stop.set()                              # the browser left or the answer is over: stop reading upstream
+            if owned:
+                ai.release()
 
     def ai_chat(self):
         """Chat panel: questions and answers about the page, any configured model; never edits the page."""
