@@ -5,6 +5,11 @@ import { LANG } from "../i18n";
 import { ANIMALS, anonName } from "./anon";
 
 const KEY = "carnet:collab-name";
+/** The longest name sent and shown (code points): a longer one would bloat every awareness update and the URL. */
+export const NAME_MAX = 64;
+export function limitName(n: string): string {
+  return Array.from(n.trim()).slice(0, NAME_MAX).join("");
+}
 const ANON = "carnet:collab-anon";
 
 function anonIndex(): number {
@@ -22,7 +27,7 @@ function anonIndex(): number {
 export function myName(): string {
   try {
     const n = localStorage.getItem(KEY)?.trim();
-    if (n) return n;
+    if (n) return limitName(n);
   } catch { /* storage blocked */ }
   if (!BOOT.guest && BOOT.ownerName) return BOOT.ownerName;
   return anonName(anonIndex(), LANG);
@@ -31,7 +36,7 @@ export function myName(): string {
 /** Stores a chosen name for this browser. An empty name removes it (back to the default). */
 export function setMyName(n: string): void {
   try {
-    const v = n.trim();
+    const v = limitName(n);
     if (v) localStorage.setItem(KEY, v);
     else localStorage.removeItem(KEY);
   } catch { /* storage blocked: the name lasts for this page only */ }
