@@ -36,6 +36,10 @@ self.addEventListener("activate", e => {
   })());
 });
 
+// Logout (the page posts {type: "forget"}) and a 401 on an API read (someone else's session on a shared device):
+// the offline copy of the pages and files goes. The app shell stays: it holds no data.
+const forgetCaches = () => Promise.all([caches.delete(DATA), caches.delete(FILES)]);
+
 const stamp = res => { const h = new Headers(res.headers); h.set("X-Cached-At", String(Date.now()));
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h }); };
 const getJSON = async (cache, key) => { const r = await (await caches.open(cache)).match(key); return r ? r.json() : null; };
@@ -43,7 +47,11 @@ const putJSON = async (cache, key, v) => (await caches.open(cache)).put(key, new
 
 /* Network first; the cached copy after TIMEOUT, on no answer, or when the proxy says the app is down. */
 function netOrCache(e, cache, key, store) {
-  const net = fetch(e.request).then(async res => { if (res.ok && store) await (await caches.open(cache)).put(key, stamp(res.clone())); return res; });
+  const net = fetch(e.request).then(async res => {
+    if (res.status === 401) await forgetCaches();
+    else if (res.ok && store) await (await caches.open(cache)).put(key, stamp(res.clone()));
+    return res;
+  });
   e.waitUntil(net.catch(() => {}));
   return new Promise(resolve => {
     let done = false;
@@ -94,7 +102,9 @@ self.addEventListener("fetch", e => {
       let done = false;
       const off = () => { if (!done) { done = true; resolve(offlineSearch(url)); } };
       const timer = setTimeout(off, Date.now() < slowUntil ? 0 : TIMEOUT);
-      fetch(r).then(res => { clearTimeout(timer); if (res.status >= 502) return off(); if (!done) { done = true; resolve(res); } }, () => { clearTimeout(timer); off(); });
+      const net = fetch(r).then(async res => { if (res.status === 401) await forgetCaches(); return res; });
+      e.waitUntil(net.catch(() => {}));
+      net.then(res => { clearTimeout(timer); if (res.status >= 502) return off(); if (!done) { done = true; resolve(res); } }, () => { clearTimeout(timer); off(); });
     }));
   } else if (rel.startsWith("/files/")) {
     e.respondWith(caches.open(FILES).then(c => c.match(url.pathname)).then(hit => hit || fetch(r)));
@@ -150,5 +160,5 @@ async function warm() {
 self.addEventListener("message", e => {
   const m = e.data || {};
   if (m.type === "warm") e.waitUntil(warm().catch(() => {}));
-  if (m.type === "forget") e.waitUntil(Promise.all([caches.delete(DATA), caches.delete(FILES)]));   // logout
+  if (m.type === "forget") e.waitUntil(forgetCaches());
 });

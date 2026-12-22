@@ -18,6 +18,7 @@ import urllib.parse
 from http import HTTPStatus
 
 from . import __version__
+from . import grammar
 from . import markdown as md
 from . import server as srv
 from .api import dumps
@@ -27,7 +28,28 @@ from .store import Invalid, _loads
 log = logging.getLogger("carnet")
 MB = 1024 * 1024
 MAX_GUEST_JSON = 8 * MB                       # a guest's JSON body (page content included)
+GUEST_GRAMMAR_MAX = 20_000                    # characters a guest may spell-check in one request
+GRAMMAR_SLOTS = threading.Semaphore(2)       # guest spelling checks running at once (one shared grammar server)
 PAGE_REF_TYPES = ("pageMention", "pageLink", "database")   # content nodes that point at a page by props.pageId
+
+
+def _hide_in_view(view: dict, visible: set) -> dict:
+    """A view of a database outside the tree, minus every reference to a property the guest can't see (a sort or
+    filter on it, a grouping, a width, a hidden entry). ``__title`` and other ``__`` keys are not properties."""
+    def hid(x) -> bool:
+        return isinstance(x, str) and not x.startswith("__") and x not in visible
+    out = dict(view)
+    for key in ("filters", "sorts"):
+        if isinstance(out.get(key), list):
+            out[key] = [f for f in out[key] if not (isinstance(f, dict) and hid(f.get("prop")))]
+    if isinstance(out.get("hidden"), list):
+        out["hidden"] = [h for h in out["hidden"] if not hid(h)]
+    for key in ("group_by", "date_prop", "card_cover"):
+        if hid(out.get(key)):
+            out.pop(key)
+    if isinstance(out.get("widths"), dict):
+        out["widths"] = {k: w for k, w in out["widths"].items() if not hid(k)}
+    return out
 
 
 def _ref_nodes(node):
@@ -56,6 +78,18 @@ ROW_KEYS = ("title", "icon", "cover", "content", "props")
 def redact(text) -> str:
     """Log lines never carry a share token (it is the secret in the URL)."""
     return TOKEN_IN_LOG.sub("/s/<token>", str(text))
+
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def check_config(cfg) -> None:
+    """At start: a share listener reachable from elsewhere with no trusted proxy set. Behind a reverse proxy, every
+    guest then arrives from the proxy's address, and one guesser's lockout would cover all of them."""
+    if cfg.share_host not in LOOPBACK and not cfg.share_trusted_proxy:
+        log.warning("CARNET_SHARE_TRUSTED_PROXY is not set but the share listener is on %s. If a reverse proxy "
+                    "sits in front of it, every guest appears at the proxy's address: set CARNET_SHARE_TRUSTED_PROXY "
+                    "to that proxy's address (or 127.0.0.1 when the proxy runs on this host).", cfg.share_host)
 
 
 class Refuse(Exception):
@@ -210,6 +244,43 @@ class TouchThrottle:
             return True
 
 
+class ScopeCache:
+    """The guest scope of each shared root (tree + linked pages), reused while the store is not written to. The
+    store's single connection counts its changes (``total_changes``): any write since an entry was made makes it
+    stale, so no write is ever served from an old scope. Bounded. Tokens are never cached (see _dispatch)."""
+
+    MAX_KEYS = 256
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries: dict = {}                      # root -> (version, store, scope)
+
+    def get(self, store, root: str, compute):
+        version = store.db.total_changes              # read before computing: a write meanwhile leaves it stale
+        with self._lock:
+            hit = self._entries.get(root)
+            if hit is not None and hit[0] == version and hit[1] is store:
+                return hit[2]
+        value = compute()
+        with self._lock:
+            self._entries[root] = (version, store, value)
+            while len(self._entries) > self.MAX_KEYS:
+                del self._entries[next(iter(self._entries))]
+        return value
+
+
+_SCOPE_CACHE_LOCK = threading.Lock()
+
+
+def scope_cache(app) -> ScopeCache:
+    """One cache per App (the App is the one store)."""
+    with _SCOPE_CACHE_LOCK:
+        cache = vars(app).get("share_scope")
+        if cache is None:
+            cache = vars(app)["share_scope"] = ScopeCache()
+        return cache
+
+
 class ShareAPI:
     """The guest subset of the API, for one request. The routes are the allowlist. Every route starts with
     ``guard``; writes go through the owner's handler (``_api_out``) and their answers are narrowed with ``view``."""
@@ -237,16 +308,64 @@ class ShareAPI:
         self.share = share
         self.root = share["page_id"]
         self._ids: set[str] | None = None
+        self._tree: set[str] | None = None
+        self._shown: list | None = None
 
     # ------------------------------------------------------------------ scope
     def ids(self) -> set[str]:
         if self._ids is None:
-            self._ids = self.s.tree_ids(self.root) | self.s.linked_ids(self.root)
+            self._ids = scope_cache(self.app).get(self.s, self.root,
+                                                  lambda: frozenset(self.tree() | self.s.linked_ids(self.root)))
         return self._ids
 
     def tree(self) -> set[str]:
         """Only the pages really under the shared page (writable with an edit link)."""
-        return self.s.tree_ids(self.root)
+        if self._tree is None:
+            self._tree = self.s.tree_ids(self.root)
+        return self._tree
+
+    def shown_blocks(self) -> list:
+        """(database id, view id) of every database block of the tree: what the shared pages show from outside."""
+        if self._shown is None:
+            out = []
+            for pid in self.tree():
+                r = self.s.q1("SELECT content FROM pages WHERE id=? AND trashed_at IS NULL", (pid,))
+                stack = _loads(r["content"], []) if r else []
+                stack = stack if isinstance(stack, list) else []
+                while stack:
+                    b = stack.pop()
+                    if not isinstance(b, dict):
+                        continue
+                    stack.extend(b.get("children") or [])
+                    props = b.get("props") if isinstance(b.get("props"), dict) else {}
+                    if b.get("type") == "database" and isinstance(props.get("pageId"), str):
+                        out.append((props["pageId"], props.get("viewId")))
+            self._shown = out
+        return self._shown
+
+    def visible_props(self, db_id) -> set | None:
+        """The property ids of a database a guest may see. None: all of them (the database is in the tree, or a
+        shown block shows it with no view). Otherwise the properties no shown view hides, fail closed: no shown
+        block means none."""
+        if not db_id or db_id in self.tree():
+            return None
+        db = self.s.q1("SELECT * FROM pages WHERE id=? AND kind='database'", (db_id,))
+        if db is None:
+            return set()
+        views = {v["id"]: v for v in _loads(db["views"], []) if isinstance(v, dict) and isinstance(v.get("id"), str)}
+        names = {p["id"] for p in self.s.schema_of(db)["properties"]}
+        out: set = set()
+        for target, view_id in self.shown_blocks():
+            if target != db_id:
+                continue
+            if not view_id:
+                return None
+            v = views.get(view_id) if isinstance(view_id, str) else None
+            if v is None:
+                continue
+            hidden = {h for h in v.get("hidden") or [] if isinstance(h, str)} if isinstance(v.get("hidden"), list) else set()
+            out |= names - hidden
+        return out
 
     def guard(self, pid, write: bool = False, trashed: bool = False) -> None:
         """The one scope check of the share entry. The page must exist, be in the shared tree and, unless
@@ -298,21 +417,29 @@ class ShareAPI:
             d["parent_id"] = None
         return d
 
-    def _schema(self, schema: dict, ids: set) -> dict:
+    def _schema(self, schema: dict, ids: set, visible: set | None = None) -> dict:
+        """``visible``: for a database outside the tree, only its shown properties, and no title column name."""
         props = []
         for p in schema.get("properties") or []:
+            if visible is not None and p.get("id") not in visible:
+                continue                                 # hidden by every shown view: name and options stay here
             p = dict(p)
             if p.get("type") == "relation" and p.get("database_id") not in ids:
                 p["database_id"] = ""                    # the target database is outside the tree
             props.append(p)
-        return {**schema, "properties": props}
+        out = {**schema, "properties": props}
+        if visible is not None:
+            out["title_name"] = ""
+        return out
 
-    def _props(self, props: dict, schema: dict) -> dict:
-        """Relation values that point outside the tree are removed."""
+    def _props(self, props: dict, schema: dict, visible: set | None = None) -> dict:
+        """Relation values that point outside the tree are removed; ``visible`` keeps only the shown properties."""
         rel = {p["id"] for p in (schema or {}).get("properties", []) if p.get("type") == "relation"}
         ids = self.ids()
         out = {}
         for k, v in (props or {}).items():
+            if visible is not None and k not in visible:
+                continue
             if k in rel:
                 if not isinstance(v, list):
                     continue
@@ -331,31 +458,38 @@ class ShareAPI:
             out["content"] = clean_blocks(out["content"])
             self._blank_refs(out["content"], ids)
         if "database" in page:                           # a row: its own database's schema
+            own_id = page["database"].get("id")
             own = page["database"].get("schema") or {}
         else:
+            own_id = page.get("id") if page.get("kind") == "database" else None
             own = page.get("schema") or {} if page.get("kind") == "database" else {}
+        vis = self.visible_props(own_id)
         out["backlinks"] = [{**b, "snippet": md.ref_snippet(self._stored_blocks(b["id"]), page["id"])}
                             for b in page.get("backlinks", []) if b["id"] in ids]
         out["children"] = [c for c in page.get("children", []) if c["id"] in ids]
         out["path"] = self._cut(page.get("path") or [])
         out = self._tidy(out, ids)
         if "props" in out:
-            out["props"] = self._props(out["props"], own)
+            out["props"] = self._props(out["props"], own, vis)
         if "schema" in out:
-            out["schema"] = self._schema(out["schema"], ids)
+            out["schema"] = self._schema(out["schema"], ids, vis)
         if "database" in out:
             if out["database"].get("id") in ids:
                 d = dict(out["database"])
-                d["schema"] = self._schema(d.get("schema") or {}, ids)
+                d["schema"] = self._schema(d.get("schema") or {}, ids, vis)
                 out["database"] = d
             else:                                        # the database is outside: its schema is not shared
                 out["database"] = {"id": None, "title": "", "icon": "",
                                    "schema": {"title_name": "", "properties": []}}
                 out.pop("props", None)                   # the row's values mean what that schema says
         if "rows" in out:
-            out["rows"] = [self._narrow_row(r, own) for r in out["rows"] if r.get("id") in ids]
+            out["rows"] = [self._narrow_row(r, own, vis) for r in out["rows"] if r.get("id") in ids]
         if "views" in out:
-            out["views"] = self._narrow_views(out["views"], ids)
+            if vis is None:
+                out["views"] = self._narrow_views(out["views"], ids)
+            else:                                        # outside database: only the views the shared blocks use
+                shown = {v for t, v in self.shown_blocks() if t == own_id and isinstance(v, str)}
+                out["views"] = [v for v in self._narrow_views(out["views"], ids, vis) if v.get("id") in shown]
         return out
 
     def _blank_refs(self, node, ids) -> None:
@@ -380,8 +514,8 @@ class ShareAPI:
         self._blank_refs(blocks, self.ids())
         return blocks
 
-    def _narrow_row(self, r: dict, schema: dict) -> dict:
-        return {**r, "props": self._props(r.get("props") or {}, schema),
+    def _narrow_row(self, r: dict, schema: dict, visible: set | None = None) -> dict:
+        return {**r, "props": self._props(r.get("props") or {}, schema, visible),
                 "preview": md.to_text(self._stored_blocks(r["id"]))[:240]}
 
     def _fill_outside_titles(self, blocks) -> None:
@@ -466,6 +600,17 @@ class ShareAPI:
             out[k] = [x for x in cur if x in ids] + [x for x in old if x not in ids and x not in cur]
         return out
 
+    def _keep_hidden_props(self, props, row, visible: set) -> dict:
+        """A guest only sends back the properties it was shown. The hidden ones keep their stored values, and a
+        guest's value for one is dropped: it can't have seen it, so it can't mean to change it."""
+        stored = _loads(row["props"], {})
+        stored = stored if isinstance(stored, dict) else {}
+        out = {k: v for k, v in props.items() if k in visible}
+        for k, v in stored.items():
+            if k not in visible:
+                out[k] = v
+        return out
+
     def _keep_hidden_targets(self, schema, stored_schema, ids):
         """A guest's schema replaces the stored one: a relation property whose target database is outside the tree
         keeps that target (the guest can't see it, so it can't send it back). A new target outside the tree is
@@ -490,8 +635,9 @@ class ShareAPI:
                 return True
         return False
 
-    def _narrow_views(self, views, ids) -> list:
-        """A database's views as a guest sees them: filters on values that name outside pages are dropped."""
+    def _narrow_views(self, views, ids, visible: set | None = None) -> list:
+        """A database's views as a guest sees them: filters on values that name outside pages are dropped; with
+        ``visible`` (a database outside the tree), references to hidden properties are dropped too."""
         out = []
         for v in views if isinstance(views, list) else []:
             if not isinstance(v, dict):                    # not a view: dropped
@@ -500,6 +646,8 @@ class ShareAPI:
                 filters = v["filters"] if isinstance(v["filters"], list) else []
                 v = {**v, "filters": [f for f in filters
                                       if isinstance(f, dict) and not self._outside_refs(f.get("value"), ids)]}
+            if visible is not None:
+                v = _hide_in_view(v, visible)
             out.append(v)
         return out
 
@@ -590,8 +738,9 @@ class ShareAPI:
         status, out = self.app.api.handle("GET", f"/api/databases/{pid}/rows", q, {})
         if status == 200:
             ids = self.ids()
-            out = {"schema": self._schema(out["schema"], ids),
-                   "results": [self._narrow_row(r, schema) for r in out["results"] if r.get("id") in ids]}
+            vis = self.visible_props(pid)
+            out = {"schema": self._schema(out["schema"], ids, vis),
+                   "results": [self._narrow_row(r, schema, vis) for r in out["results"] if r.get("id") in ids]}
         return status, out
 
     # ------------------------------------------------------------------ writes (edit links only)
@@ -630,6 +779,9 @@ class ShareAPI:
             db = self.s.q1("SELECT * FROM pages WHERE id=? AND kind='database'", (parent,)) if parent else None
             if db is not None:
                 body["props"] = self._keep_hidden_relations(body["props"], row, self.s.schema_of(db), ids)
+                vis = self.visible_props(parent)
+                if vis is not None:
+                    body["props"] = self._keep_hidden_props(body["props"], row, vis)
         return self._write("POST", f"/api/pages/{pid}", body)
 
     def move_page(self, q, b, pid):
@@ -700,6 +852,10 @@ class ShareHandler(srv.Handler):
         k = keyword.lower()
         if k in ("set-cookie", "server"):                  # no cookies, no server name
             return
+        if k == "cache-control" and "immutable" in str(value):
+            # the owner's file answer (server.serve_file) is cached for a year as immutable: a guest's copy must
+            # die with the link, so it is revalidated on every use instead
+            value = "private, no-cache"
         if k in _FORCED:
             self._forced.add(k)
             value = FORCED[_FORCED[k]]
@@ -753,13 +909,14 @@ class ShareHandler(srv.Handler):
         m = TOKEN_RX.fullmatch(url.path)
         if m is None:
             return self.json(404, {"error": "not found"})
-        if self.limits.locked(ip):
-            return self.json(429, {"error": "too many attempts"}, headers={"Retry-After": "900"})
         share = self.app.store.share_by_token(m.group(1))
         if share is None:
+            if self.limits.locked(ip):                      # guessing from this address: refused for a while
+                return self.json(429, {"error": "too many attempts"}, headers={"Retry-After": "900"})
             if not self.app.store.share_token_known(m.group(1)):   # a revoked link is not a guess
                 self.limits.bad_token(ip)
             return self.json(404, {"error": "not found"})
+        # a valid link is never refused by the lockout: the lock only stops guessing (a whole class can share one address)
         if self.touches.due(share["id"]):              # the store hears about a share once a minute at most
             self.app.store.touch_share(share["id"])
         query = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
@@ -790,6 +947,27 @@ class ShareHandler(srv.Handler):
             status, out = ShareAPI(self, share).handle(method, rest, query, body)
             return self.json(status, out)
         return self.json(404, {"error": "not found"})
+
+    def grammar_check(self):
+        """A guest's spelling check: the owner's rules, a shorter text, a bounded total time, few at once."""
+        body = self._guest_body()
+        text, lang = body.get("text"), body.get("language") or self.app.c.grammar_lang
+        if not isinstance(text, str) or not isinstance(lang, str):
+            return self.json(400, {"error": "text_expected"})
+        if len(text) > GUEST_GRAMMAR_MAX:
+            return self.json(413, {"error": "too_large"})
+        if lang not in grammar.LANGS and lang != self.app.c.grammar_lang:
+            return self.json(400, {"error": "language"})
+        if not GRAMMAR_SLOTS.acquire(blocking=False):
+            return self.json(429, {"error": "busy"}, headers={"Retry-After": "5"})
+        try:
+            matches = grammar.check(self.app.c.grammar_url, text, lang)
+        except Exception as e:                           # server down, over the time budget, bad answer
+            log.warning("grammar check failed: %s", e)
+            return self.json(502, {"error": "grammar_unavailable"})
+        finally:
+            GRAMMAR_SLOTS.release()
+        return self.json(200, {"matches": matches})
 
     def _file(self, share, rest):
         fid = rest.split("/")[2]

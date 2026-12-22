@@ -139,3 +139,27 @@ class DiagramBlocksTest(unittest.TestCase):
         text = md.to_text(md.to_blocks(self.SRC))
         self.assertIn("A --> B", text)
         self.assertIn("nmap", text)
+
+
+class InlineRedosTests(unittest.TestCase):
+    """The ReDoS reported on 24/11 for INLINE_RE: each pathological input must parse within 60 s (run in a thread, so a
+    hang fails the test instead of blocking the run)."""
+
+    CASES = {
+        "link opening": "[a](" * 20000,
+        "image opening": "![a](x" * 20000,
+        "brackets then openings": "[" * 20000 + "](" * 20000,
+    }
+
+    def test_pathological_inline_inputs_finish_within_60_seconds(self):
+        import threading
+        import time
+        from carnet import markdown as md
+        for name, text in self.CASES.items():
+            with self.subTest(case=name):
+                done = threading.Event()
+                threading.Thread(target=lambda: (md.parse_inline(text), md.to_blocks(text), done.set()),
+                                 daemon=True).start()
+                t0 = time.monotonic()
+                self.assertTrue(done.wait(60), f"{name}: still parsing after 60 s")
+                self.assertLess(time.monotonic() - t0, 60)

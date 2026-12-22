@@ -334,17 +334,46 @@ class TokenAndLimitTests(ShareCase):
         self.assertEqual(self.sreq("GET", f"/s/{edit_tok}/api/bootstrap", headers=school)[0], 200)
 
     def test_bad_tokens_lock_out_the_ip_only(self):
+        """Ten guesses lock the address for guessing (unknown tokens get 429). Its valid links keep working, and
+        other addresses are not touched."""
         self.app.c.share_trusted_proxy = "127.0.0.1"
         bogus = "A" * 22
         for _ in range(10):
             st, _, _ = self.sreq("GET", f"/s/{bogus}/api/bootstrap", headers={"X-Forwarded-For": "198.51.100.7"})
             self.assertEqual(st, 404)
+        st, _, _ = self.sreq("GET", f"/s/{bogus}/api/bootstrap", headers={"X-Forwarded-For": "198.51.100.7"})
+        self.assertEqual(st, 429)
         st, _, _ = self.sreq("GET", f"/s/{self.read_tok}/api/bootstrap",
                              headers={"X-Forwarded-For": "198.51.100.7"})
-        self.assertEqual(st, 429)
+        self.assertEqual(st, 200)
         st, _, _ = self.sreq("GET", f"/s/{self.read_tok}/api/bootstrap",
                              headers={"X-Forwarded-For": "198.51.100.8"})
         self.assertEqual(st, 200)
+
+    def test_a_locked_address_keeps_its_valid_links(self):
+        """Without a trusted proxy every guest shares the proxy's address: ten unknown tokens from it must not lock
+        out the guests holding a valid link. Only the guessing is refused."""
+        self.assertEqual(self.sreq("GET", "/s/" + "A" * 22 + "/api/bootstrap")[0], 404)  # peer 127.0.0.1, no proxy set
+        for _ in range(9):
+            self.sreq("GET", "/s/" + "A" * 22 + "/api/bootstrap")
+        self.assertEqual(self.sreq("GET", "/s/" + "B" * 22 + "/api/bootstrap")[0], 429)   # locked for guessing
+        self.assertEqual(self.read("GET", "/api/bootstrap")[0], 200)                       # known link still works
+        self.assertEqual(self.sreq("GET", "/s/" + "C" * 22 + "/api/bootstrap")[0], 429)
+
+    def test_share_entry_warns_at_start_when_exposed_without_a_trusted_proxy(self):
+        from carnet.share import check_config
+        self.app.c.share_host = "0.0.0.0"
+        self.app.c.share_trusted_proxy = ""
+        with self.assertLogs("carnet", "WARNING") as cm:
+            check_config(self.app.c)
+        self.assertIn("CARNET_SHARE_TRUSTED_PROXY", cm.output[0])
+
+    def test_no_start_warning_on_loopback_or_with_a_trusted_proxy(self):
+        from carnet.share import check_config
+        for host, proxy in (("127.0.0.1", ""), ("0.0.0.0", "127.0.0.1")):
+            self.app.c.share_host, self.app.c.share_trusted_proxy = host, proxy
+            with self.assertNoLogs("carnet", "WARNING"):
+                check_config(self.app.c)
 
     def test_untrusted_peer_gets_no_answer_when_a_proxy_is_set(self):
         self.app.c.share_trusted_proxy = "10.9.9.9"
@@ -862,3 +891,48 @@ class LinkPreviewTests(ShareCase):
         self.store.update(self.root, {"title": '"><script>x</script>'})
         t = self.meta(self.read_tok)
         self.assertNotIn("<script>x", t)
+
+
+class ScopeCacheTests(ShareCase):
+    """The guest scope (tree + linked pages) is reused between requests while the store is not written to. Any
+    write drops it at once. Tokens are never cached: a revoked link is refused on the very next request."""
+
+    def test_scope_is_not_recomputed_while_nothing_is_written(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        with mock.patch.object(self.store, "linked_ids", wraps=self.store.linked_ids) as linked:
+            for _ in range(3):
+                self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.assertEqual(linked.call_count, 0)
+
+    def test_a_write_drops_the_cached_scope(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.store.create({"title": "later", "parent_id": self.child})
+        with mock.patch.object(self.store, "linked_ids", wraps=self.store.linked_ids) as linked:
+            st, _, body = self.read("GET", f"/api/pages/{self.child}")
+        self.assertEqual(st, 200)
+        self.assertEqual(linked.call_count, 1)
+        self.assertIn("later", body.decode())
+
+    def test_a_page_moved_out_of_the_share_is_refused_on_the_next_request(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.store.move(self.child, None)
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 404)
+
+    def test_revoked_link_is_refused_at_once_even_with_a_warm_scope(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.store.revoke_share(self.read_share["id"])
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 404)
+
+
+class GuestFileCacheTests(ShareCase):
+    def test_guest_file_is_not_cached_for_a_year(self):
+        """A browser keeping a guest's file for a year would show it after the link is revoked."""
+        st, _, body = self.edit("POST", "/api/files", headers={"X-Page-Id": self.child, "X-Filename": "a.txt"},
+                                data=b"hello")
+        url = json.loads(body)["url"]
+        st, hdrs, data = self.sreq("GET", f"/s/{self.read_tok}{url}")
+        self.assertEqual((st, data), (200, b"hello"))
+        cache = hdrs.get("Cache-Control")
+        self.assertNotIn("immutable", cache)
+        self.assertNotIn("max-age=31536000", cache)
+        self.assertIn("no-cache", cache)
