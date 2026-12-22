@@ -244,6 +244,43 @@ class TouchThrottle:
             return True
 
 
+class ScopeCache:
+    """The guest scope of each shared root (tree + linked pages), reused while the store is not written to. The
+    store's single connection counts its changes (``total_changes``): any write since an entry was made makes it
+    stale, so no write is ever served from an old scope. Bounded. Tokens are never cached (see _dispatch)."""
+
+    MAX_KEYS = 256
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._entries: dict = {}                      # root -> (version, store, scope)
+
+    def get(self, store, root: str, compute):
+        version = store.db.total_changes              # read before computing: a write meanwhile leaves it stale
+        with self._lock:
+            hit = self._entries.get(root)
+            if hit is not None and hit[0] == version and hit[1] is store:
+                return hit[2]
+        value = compute()
+        with self._lock:
+            self._entries[root] = (version, store, value)
+            while len(self._entries) > self.MAX_KEYS:
+                del self._entries[next(iter(self._entries))]
+        return value
+
+
+_SCOPE_CACHE_LOCK = threading.Lock()
+
+
+def scope_cache(app) -> ScopeCache:
+    """One cache per App (the App is the one store)."""
+    with _SCOPE_CACHE_LOCK:
+        cache = vars(app).get("share_scope")
+        if cache is None:
+            cache = vars(app)["share_scope"] = ScopeCache()
+        return cache
+
+
 class ShareAPI:
     """The guest subset of the API, for one request. The routes are the allowlist. Every route starts with
     ``guard``; writes go through the owner's handler (``_api_out``) and their answers are narrowed with ``view``."""
@@ -277,7 +314,8 @@ class ShareAPI:
     # ------------------------------------------------------------------ scope
     def ids(self) -> set[str]:
         if self._ids is None:
-            self._ids = self.tree() | self.s.linked_ids(self.root)
+            self._ids = scope_cache(self.app).get(self.s, self.root,
+                                                  lambda: frozenset(self.tree() | self.s.linked_ids(self.root)))
         return self._ids
 
     def tree(self) -> set[str]:

@@ -891,3 +891,34 @@ class LinkPreviewTests(ShareCase):
         self.store.update(self.root, {"title": '"><script>x</script>'})
         t = self.meta(self.read_tok)
         self.assertNotIn("<script>x", t)
+
+
+class ScopeCacheTests(ShareCase):
+    """The guest scope (tree + linked pages) is reused between requests while the store is not written to. Any
+    write drops it at once. Tokens are never cached: a revoked link is refused on the very next request."""
+
+    def test_scope_is_not_recomputed_while_nothing_is_written(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        with mock.patch.object(self.store, "linked_ids", wraps=self.store.linked_ids) as linked:
+            for _ in range(3):
+                self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.assertEqual(linked.call_count, 0)
+
+    def test_a_write_drops_the_cached_scope(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.store.create({"title": "later", "parent_id": self.child})
+        with mock.patch.object(self.store, "linked_ids", wraps=self.store.linked_ids) as linked:
+            st, _, body = self.read("GET", f"/api/pages/{self.child}")
+        self.assertEqual(st, 200)
+        self.assertEqual(linked.call_count, 1)
+        self.assertIn("later", body.decode())
+
+    def test_a_page_moved_out_of_the_share_is_refused_on_the_next_request(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.store.move(self.child, None)
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 404)
+
+    def test_revoked_link_is_refused_at_once_even_with_a_warm_scope(self):
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 200)
+        self.store.revoke_share(self.read_share["id"])
+        self.assertEqual(self.read("GET", f"/api/pages/{self.child}")[0], 404)
