@@ -334,17 +334,46 @@ class TokenAndLimitTests(ShareCase):
         self.assertEqual(self.sreq("GET", f"/s/{edit_tok}/api/bootstrap", headers=school)[0], 200)
 
     def test_bad_tokens_lock_out_the_ip_only(self):
+        """Ten guesses lock the address for guessing (unknown tokens get 429). Its valid links keep working, and
+        other addresses are not touched."""
         self.app.c.share_trusted_proxy = "127.0.0.1"
         bogus = "A" * 22
         for _ in range(10):
             st, _, _ = self.sreq("GET", f"/s/{bogus}/api/bootstrap", headers={"X-Forwarded-For": "198.51.100.7"})
             self.assertEqual(st, 404)
+        st, _, _ = self.sreq("GET", f"/s/{bogus}/api/bootstrap", headers={"X-Forwarded-For": "198.51.100.7"})
+        self.assertEqual(st, 429)
         st, _, _ = self.sreq("GET", f"/s/{self.read_tok}/api/bootstrap",
                              headers={"X-Forwarded-For": "198.51.100.7"})
-        self.assertEqual(st, 429)
+        self.assertEqual(st, 200)
         st, _, _ = self.sreq("GET", f"/s/{self.read_tok}/api/bootstrap",
                              headers={"X-Forwarded-For": "198.51.100.8"})
         self.assertEqual(st, 200)
+
+    def test_a_locked_address_keeps_its_valid_links(self):
+        """Without a trusted proxy every guest shares the proxy's address: ten unknown tokens from it must not lock
+        out the guests holding a valid link. Only the guessing is refused."""
+        self.assertEqual(self.sreq("GET", "/s/" + "A" * 22 + "/api/bootstrap")[0], 404)  # peer 127.0.0.1, no proxy set
+        for _ in range(9):
+            self.sreq("GET", "/s/" + "A" * 22 + "/api/bootstrap")
+        self.assertEqual(self.sreq("GET", "/s/" + "B" * 22 + "/api/bootstrap")[0], 429)   # locked for guessing
+        self.assertEqual(self.read("GET", "/api/bootstrap")[0], 200)                       # known link still works
+        self.assertEqual(self.sreq("GET", "/s/" + "C" * 22 + "/api/bootstrap")[0], 429)
+
+    def test_share_entry_warns_at_start_when_exposed_without_a_trusted_proxy(self):
+        from carnet.share import check_config
+        self.app.c.share_host = "0.0.0.0"
+        self.app.c.share_trusted_proxy = ""
+        with self.assertLogs("carnet", "WARNING") as cm:
+            check_config(self.app.c)
+        self.assertIn("CARNET_SHARE_TRUSTED_PROXY", cm.output[0])
+
+    def test_no_start_warning_on_loopback_or_with_a_trusted_proxy(self):
+        from carnet.share import check_config
+        for host, proxy in (("127.0.0.1", ""), ("0.0.0.0", "127.0.0.1")):
+            self.app.c.share_host, self.app.c.share_trusted_proxy = host, proxy
+            with self.assertNoLogs("carnet", "WARNING"):
+                check_config(self.app.c)
 
     def test_untrusted_peer_gets_no_answer_when_a_proxy_is_set(self):
         self.app.c.share_trusted_proxy = "10.9.9.9"

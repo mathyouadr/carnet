@@ -77,6 +77,18 @@ def redact(text) -> str:
     return TOKEN_IN_LOG.sub("/s/<token>", str(text))
 
 
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def check_config(cfg) -> None:
+    """At start: a share listener reachable from elsewhere with no trusted proxy set. Behind a reverse proxy, every
+    guest then arrives from the proxy's address, and one guesser's lockout would cover all of them."""
+    if cfg.share_host not in LOOPBACK and not cfg.share_trusted_proxy:
+        log.warning("CARNET_SHARE_TRUSTED_PROXY is not set but the share listener is on %s. If a reverse proxy "
+                    "sits in front of it, every guest appears at the proxy's address: set CARNET_SHARE_TRUSTED_PROXY "
+                    "to that proxy's address (or 127.0.0.1 when the proxy runs on this host).", cfg.share_host)
+
+
 class Refuse(Exception):
     """A guest request that is refused: the status and the message the client gets."""
 
@@ -852,13 +864,14 @@ class ShareHandler(srv.Handler):
         m = TOKEN_RX.fullmatch(url.path)
         if m is None:
             return self.json(404, {"error": "not found"})
-        if self.limits.locked(ip):
-            return self.json(429, {"error": "too many attempts"}, headers={"Retry-After": "900"})
         share = self.app.store.share_by_token(m.group(1))
         if share is None:
+            if self.limits.locked(ip):                      # guessing from this address: refused for a while
+                return self.json(429, {"error": "too many attempts"}, headers={"Retry-After": "900"})
             if not self.app.store.share_token_known(m.group(1)):   # a revoked link is not a guess
                 self.limits.bad_token(ip)
             return self.json(404, {"error": "not found"})
+        # a valid link is never refused by the lockout: the lock only stops guessing (a whole class can share one address)
         if self.touches.due(share["id"]):              # the store hears about a share once a minute at most
             self.app.store.touch_share(share["id"])
         query = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
