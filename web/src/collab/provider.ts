@@ -13,6 +13,8 @@
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
 import { BASE, api, postRaw } from "../api";
+import { keepaliveFits } from "../keepalive";
+import { limitName } from "./identity";
 import {
   type CollabEvent, ReconnectPolicy, ResetGate, SeqTracker, applySequenced, decodeB64, parseEvent,
 } from "./protocol";
@@ -88,7 +90,7 @@ export class SseProvider {
 
   constructor(pageId: string, opts: { name: string; color: string; canWrite: boolean }) {
     this.path = `/api/collab/${pageId}`;
-    this.name = opts.name;
+    this.name = limitName(opts.name);
     this.canWrite = opts.canWrite;
     this.fragment = this.doc.getXmlFragment(FRAGMENT_NAME);
     this.awareness = new Awareness(this.doc);
@@ -183,10 +185,9 @@ export class SseProvider {
 
   private onError(es: EventSource): void {
     if (es !== this.es || this.dead) return;
-    if (!this.helloSeen) {
-      this.stop();           // never connected: the page has no live edit here
-      return;
-    }
+    // A blip before the first hello is retried with the same backoff. The connect timeout still ends the attempt
+    // when no hello comes in time (the page then has no live edit), so a retry never outlives that wait.
+    this.scheduleReconnect(this.policy.failure("network"));
     this.scheduleReconnect(this.policy.failure("network"));
   }
 
@@ -357,11 +358,17 @@ export class SseProvider {
   };
 
   /** Sends the queued edits at once, with keepalive so the browser finishes them while the page unloads.
-   *  Best effort: a body over the keepalive limit (64 KB) is not sent. */
+   *  Best effort: a body over the keepalive limit (64 KB) would be refused, so it goes as a normal request instead
+   *  (it is kept queued until that request is sent). */
   flushNow(): void {
     if (!this.online || this.dead || !this.canWrite || this.gate.blocked || this.pending.length === 0) return;
     const update = this.pending.length === 1 ? this.pending[0] : Y.mergeUpdates(this.pending);
     this.pending = [];
+    if (!keepaliveFits(update)) {
+      this.pending = [update];
+      void this.flush();
+      return;
+    }
     fetch(BASE + `${this.path}/update`, {
       method: "POST", body: update as BodyInit, keepalive: true, credentials: "same-origin",
       headers: { "Content-Type": "application/octet-stream", "X-Collab-Client": this.clientId, "X-Carnet-Collab": String(this.epoch) },

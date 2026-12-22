@@ -302,7 +302,11 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
       const headers = cp && p.content !== undefined ? { "X-Carnet-Collab": String(cp.epoch) } : undefined;
       const body: any = { ...p };
       if (p.content !== undefined && !headers) body.rev = rev.current;
-      api.postKeepalive(`/api/pages/${pageIdRef.current}`, body, headers);
+      // too big for keepalive (the browser would refuse it and the text would be lost): keep it as a local copy,
+      // offered on the next visit, the same as a copy kept after a refused save
+      if (!api.postKeepalive(`/api/pages/${pageIdRef.current}`, body, headers)) {
+        keepKept(kstore(), pageIdRef.current, { ...(p0.title !== undefined ? { title: p0.title } : {}), ...(p0.content !== undefined ? { content: p0.content } : {}) });
+      }
     };
     addEventListener("beforeunload", before);
     addEventListener("pagehide", before);
