@@ -9,15 +9,16 @@ import { pagePath, useApp } from "./store";
 import { t } from "../i18n";
 import { PageMenu, MenuAnchor, useContextTrigger } from "./PageMenu";
 import { guestCaps } from "./guest";
+import { readJSON, stringArray, writeJSON } from "../storage";
 
 const EXP_KEY = "carnet:expanded";
 
 function useExpanded() {
-  const [set, setSet] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(EXP_KEY) || "[]")));
+  const [set, setSet] = useState<Set<string>>(() => new Set(readJSON<string[]>(EXP_KEY, [], stringArray)));
   const toggle = (id: string, v?: boolean) => setSet((s) => {
     const n = new Set(s);
     if (v ?? !n.has(id)) n.add(id); else n.delete(id);
-    localStorage.setItem(EXP_KEY, JSON.stringify([...n].slice(-500)));
+    writeJSON(EXP_KEY, [...n].slice(-500));
     return n;
   });
   return { has: (id: string) => set.has(id), toggle };

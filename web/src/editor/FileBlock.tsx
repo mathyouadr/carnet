@@ -3,6 +3,7 @@ import { createFileBlockConfig, fileParse } from "@blocknote/core";
 import { createReactBlockSpec, FileBlockWrapper } from "@blocknote/react";
 import { Download, Eye, EyeOff } from "lucide-react";
 import { fileUrl } from "../api";
+import { safeFileUrl } from "../safe";
 import { LANG, t } from "../i18n";
 
 type Kind = { label: string; short: string; color: string };
@@ -47,7 +48,8 @@ function FileCard({ name, url }: { name: string; url: string }) {
   const kind = fileKind(name || url);
   const [size, setSize] = useState<number | null>(null);
   const [preview, setPreview] = useState(false);
-  useEffect(() => { let on = true; setSize(null); if (href.startsWith("/") || href.startsWith(location.origin)) fileSize(href).then((s) => on && setSize(s)); return () => { on = false; }; }, [href]);
+  useEffect(() => { let on = true; setSize(null); if (safeFileUrl(url) && (href.startsWith("/") || href.startsWith(location.origin))) fileSize(href).then((s) => on && setSize(s)); return () => { on = false; }; }, [href]);
+  if (!safeFileUrl(url)) return <div className="cn-file cn-muted" contentEditable={false}>{name || t("File")}</div>;   // not a stored file nor a web address
   const isPdf = kind.short === "PDF";
   return (
     <div className="cn-file" contentEditable={false}>
@@ -78,7 +80,7 @@ export const FileBlock = createReactBlockSpec(createFileBlockConfig, {
     </FileBlockWrapper>
   ),
   parse: fileParse(),
-  toExternalHTML: (props) => (props.block.props.url
-    ? <a href={props.block.props.url}>{props.block.props.name || props.block.props.url}</a>
+  toExternalHTML: (props) => (safeFileUrl(props.block.props.url)
+    ? <a href={safeFileUrl(props.block.props.url) ?? undefined}>{props.block.props.name || props.block.props.url}</a>
     : <p>{t("File")}</p>),
 });

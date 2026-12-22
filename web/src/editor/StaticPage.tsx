@@ -13,6 +13,8 @@ import { useApp } from "../app/store";
 import { useTheme } from "../app/theme";
 import { t } from "../i18n";
 import { fileUrl } from "../api";
+import { safeFileUrl, safeHref, clampHeight } from "../safe";
+import { readJSON, writeJSON } from "../storage";
 import { renderTex } from "./schema";
 import { sanitize } from "./sanitize";
 
@@ -25,8 +27,17 @@ const def = (v: any, d: any) => v !== undefined && v !== null && v !== d;
 const HEIGHTS_KEY = "carnet:blockHeights";
 const HEIGHTS_MAX = 400;
 export const HEAVY = new Set(["database", "diagram", "whiteboard", "embed", "file", "video", "audio", "toc"]);
+/** The stored heights: an object of block id to a height in px. Anything else in it is dropped. */
+export function validHeights(v: unknown): Record<string, number> | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, h] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof h === "number" && Number.isFinite(h) && h > 0 && h <= 5000) out[k] = Math.round(h);
+  }
+  return out;
+}
 function readHeights(): Record<string, number> {
-  try { return JSON.parse(localStorage.getItem(HEIGHTS_KEY) || "{}") || {}; } catch { return {}; }
+  return readJSON<Record<string, number>>(HEIGHTS_KEY, {}, validHeights);
 }
 /** Records the drawn height of the heavy blocks under `root` (called by the editor once its content has settled). */
 export function rememberHeights(root: HTMLElement | null): void {
@@ -42,7 +53,7 @@ export function rememberHeights(root: HTMLElement | null): void {
   const all = { ...readHeights() };
   for (const k of Object.keys(seen)) delete all[k];
   const merged = Object.entries({ ...all, ...seen });     // the newest last: the oldest go first past the cap
-  try { localStorage.setItem(HEIGHTS_KEY, JSON.stringify(Object.fromEntries(merged.slice(-HEIGHTS_MAX)))); } catch { /* full */ }
+  writeJSON(HEIGHTS_KEY, Object.fromEntries(merged.slice(-HEIGHTS_MAX)));
 }
 
 /** BlockNote's data attributes for the default props, only when not default (as BlockNote does). */
@@ -61,7 +72,7 @@ function Inline({ items }: { items: any[] }) {
 
 function InlineItem({ c, byId }: { c: any; byId: Map<string, any> }): ReactNode {
   if (!c || typeof c !== "object") return null;
-  if (c.type === "link") return <a href={c.href} target="_blank" rel="noopener noreferrer nofollow">{(c.content || []).map((x: any, i: number) => <InlineItem key={i} c={x} byId={byId} />)}</a>;
+  if (c.type === "link") return <a href={safeHref(c.href) ?? undefined} target="_blank" rel="noopener noreferrer nofollow">{(c.content || []).map((x: any, i: number) => <InlineItem key={i} c={x} byId={byId} />)}</a>;
   if (c.type === "inlineMath") {
     const latex = String(c.props?.latex || "");
     const out = renderTex(latex, false);
@@ -162,7 +173,7 @@ function Content({ b, index, heights }: { b: Block; index?: number; heights: Rec
       </div></div> : null;
     default: {
       // inline databases, diagrams, whiteboards, embeds, files…: a reserved space, drawn by the editor
-      const h = (b.id && heights[b.id]) || (b.type === "database" ? 220 : b.type === "diagram" || b.type === "whiteboard" ? 260 : b.type === "embed" ? Number(p.height) || 420 : 48);
+      const h = (b.id && heights[b.id]) || (b.type === "database" ? 220 : b.type === "diagram" || b.type === "whiteboard" ? 260 : b.type === "embed" ? clampHeight(p.height, 420) : 48);
       return <div {...base} style={{ height: h, boxSizing: "border-box" }}><div className="cn-preview-ph" style={{ height: "100%" }} /></div>;
     }
   }
