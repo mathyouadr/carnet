@@ -1,5 +1,7 @@
 // API client. Every path is relative to the app base (<base href> is injected by the server).
 import { sharedGet, type InflightTable } from "./inflight";
+import { keepaliveFits } from "./keepalive";
+import { reloadAllowed } from "./reloadGuard";
 export const BOOT: {
   base: string; protected: boolean; loggedIn: boolean; version: string; title: string; lang: string;
   theme: string; maxUploadMb: number; ai?: { enabled: boolean; name: string; models?: string[] }; grammar?: boolean;
@@ -88,7 +90,7 @@ async function send<T = any>(method: string, path: string, body?: any, headers?:
     let data: any = null;
     try { data = await res.json(); } catch { /* empty */ }
     if (!res.ok) {
-      if (res.status === 401 && BOOT.protected) location.reload();
+      if (res.status === 401 && BOOT.protected && reloadAllowed(Date.now())) location.reload();   // once per 10 s: no loop
       throw new ApiError(res.status, data?.error || res.statusText, data);
     }
     return data as T;
@@ -124,12 +126,16 @@ export const api = {
       return data;
     });
   },
-  /** A save sent as the page closes: keepalive lets the browser finish it after the unload. Bypasses the queue. */
-  postKeepalive(path: string, body: any, headers?: Record<string, string>): void {
+  /** A save sent as the page closes: keepalive lets the browser finish it after the unload. Bypasses the queue.
+   *  Returns false, and sends nothing, when the body is too big for keepalive (the caller keeps its copy). */
+  postKeepalive(path: string, body: any, headers?: Record<string, string>): boolean {
+    const json = JSON.stringify(body);
+    if (!keepaliveFits(json)) return false;
     fetch(BASE + path, {
-      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: json,
       credentials: "same-origin", keepalive: true,
     }).catch(() => undefined);
+    return true;
   },
 };
 
@@ -149,6 +155,8 @@ export async function postRaw(path: string, bytes: Uint8Array, headers: Record<s
 
 /** Logout: drop the offline copy of the pages and files (the app shell stays, it holds no data). */
 export async function forgetOffline(): Promise<void> {
+  // the service worker drops its caches on this message (carnet/sw.js, "forget")
+  try { navigator.serviceWorker?.controller?.postMessage({ type: "forget" }); } catch { /* no service worker */ }
   try { await Promise.all([caches.delete("carnet-data"), caches.delete("carnet-files")]); } catch { /* no Cache API */ }
 }
 

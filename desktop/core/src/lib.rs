@@ -63,11 +63,13 @@ pub fn normalize(input: &str) -> Result<Url, InputError> {
     let _ = url.set_password(None);
 
     let mut path = url.path().trim_end_matches('/').to_string();
-    if let Some(i) = path
-        .find("/p/")
-        .or_else(|| path.ends_with("/p").then(|| path.len() - 2))
-    {
-        path.truncate(i);
+    // Only the final `/p/<id>` of a copied page link is cut: a `/p/` earlier in the path belongs to the base.
+    if let Some(i) = path.rfind("/p/") {
+        if !path[i + 3..].contains('/') {
+            path.truncate(i);
+        }
+    } else if path.ends_with("/p") {
+        path.truncate(path.len() - 2);
     }
     for tail in ["/healthz", "/index.html"] {
         if let Some(rest) = path.strip_suffix(tail) {
@@ -102,19 +104,14 @@ pub fn health_url(base: &Url) -> Url {
     u
 }
 
-/// True when a `/healthz` body comes from Carnet. Returns its version.
+/// True when a `/healthz` body is a JSON object with `"ok": true` (read as JSON, not searched as text, so a string
+/// that merely contains the words does not pass). Returns its `version` (empty when absent).
 pub fn parse_health(body: &str) -> Option<String> {
-    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-    if !compact.contains("\"ok\":true") {
+    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    if v.get("ok") != Some(&serde_json::Value::Bool(true)) {
         return None;
     }
-    let version = compact
-        .split("\"version\":\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .unwrap_or("")
-        .to_string();
-    Some(version)
+    Some(v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string())
 }
 
 /// What to do with a navigation started by the page.
@@ -139,7 +136,9 @@ pub fn classify(target: &Url, server: Option<&Url>, shell: &Url) -> Nav {
         return Nav::Settings;
     }
     match target.scheme() {
-        "about" | "data" | "blob" => return Nav::Stay,
+        "about" => return Nav::Stay,
+        // data: and blob: pages can carry script of any origin and the app loads none: refused
+        "data" | "blob" => return Nav::Block,
         "tauri" | "asset" => return Nav::Stay,
         "mailto" | "tel" => return Nav::External,
         "http" | "https" => {}
@@ -212,6 +211,16 @@ mod tests {
     }
 
     #[test]
+    fn normalize_cuts_only_the_final_page_link() {
+        assert_eq!(
+            n("http://10.0.0.2:8042/p/notes/p/abc123"),
+            "http://10.0.0.2:8042/p/notes"
+        );
+        assert_eq!(n("http://10.0.0.2:8042/p/a/b"), "http://10.0.0.2:8042/p/a/b");
+        assert_eq!(n("http://10.0.0.2:8042/notes/p"), "http://10.0.0.2:8042/notes");
+    }
+
+    #[test]
     fn normalize_refuses_garbage() {
         assert_eq!(normalize("   "), Err(InputError::Empty));
         assert_eq!(normalize("ftp://x.org"), Err(InputError::Scheme));
@@ -241,6 +250,10 @@ mod tests {
         assert_eq!(parse_health(r#"{ "ok": true }"#), Some(String::new()));
         assert_eq!(parse_health("<html>ok</html>"), None);
         assert_eq!(parse_health(r#"{"ok":false}"#), None);
+        // the words inside a string do not count
+        assert_eq!(parse_health(r#"{"msg":"\"ok\":true"}"#), None);
+        assert_eq!(parse_health(r#""ok":true"#), None);
+        assert_eq!(parse_health(r#"{"ok":true,"version":5}"#), Some(String::new()));
     }
 
     #[test]
@@ -259,6 +272,8 @@ mod tests {
         assert_eq!(c(SETTINGS_URL), Nav::Settings);
         assert_eq!(c("javascript:alert(1)"), Nav::Block);
         assert_eq!(c("file:///C:/Windows"), Nav::Block);
+        assert_eq!(c("data:text/html,<script>alert(1)</script>"), Nav::Block);
+        assert_eq!(c("blob:http://10.0.0.2:8042/0c1f"), Nav::Block);
         assert_eq!(c("ms-settings:privacy"), Nav::Block);
     }
 

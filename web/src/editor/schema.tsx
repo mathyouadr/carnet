@@ -8,7 +8,7 @@ import katex from "katex";
 import { useApp } from "../app/store";
 import { t } from "../i18n";
 import { fileUrl, BOOT } from "../api";
-import { safeEmbed } from "../safe";
+import { clampHeight, safeEmbed } from "../safe";
 import { Popover } from "../ui/Popover";
 import { EmojiPicker } from "../ui/Pickers";
 import { FileBlock } from "./FileBlock";
@@ -199,7 +199,7 @@ export const EmbedBlock = createReactBlockSpec(
       }
       return (
         <div className="cn-embed" contentEditable={false}>
-          {!safeEmbed(url) ? <div className="cn-muted pad">{url}</div> : <><iframe src={embedUrl(url)} style={{ height: Number(block.props.height) || 420 }} loading="lazy"
+          {!safeEmbed(url) ? <div className="cn-muted pad">{url}</div> : <><iframe src={embedUrl(url)} style={{ height: clampHeight(block.props.height, 420) }} loading="lazy"
             sandbox="allow-scripts allow-same-origin allow-popups allow-presentation allow-forms"
             allow="fullscreen; picture-in-picture; clipboard-write" referrerPolicy="no-referrer" title={url} />
           <a href={url} target="_blank" rel="noreferrer" className="cn-embed-url">{url}</a></>}
@@ -228,13 +228,21 @@ export const TocBlock = createReactBlockSpec(
         read();
         return editor.onChange(read);
       }, [editor]);
+      const goTo = (id: string) => {
+        const el = Array.from(document.querySelectorAll<HTMLElement>("[data-id]")).find((x) => x.dataset.id === id);
+        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+      };
       return (
         <nav className="cn-toc" contentEditable={false}>
           {heads.length === 0 && <span className="cn-muted">{t("Add a table of contents: headings will appear here.")}</span>}
           {heads.map((h) => (
-            <a key={h.id} className={`l${h.level}`} onClick={(e) => {
+            <a key={h.id} className={`l${h.level}`} role="link" tabIndex={0} onClick={(e) => {
               e.preventDefault();
-              document.querySelector(`[data-id="${h.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+              goTo(h.id);
+            }} onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              goTo(h.id);
             }}>{h.text || t("Untitled")}</a>
           ))}
         </nav>

@@ -98,3 +98,16 @@ test("a refusal (granted false) is a real answer and is cached", async () => {
     p.destroy();
   }
 });
+
+test("a network error before the first hello is retried, not treated as the end of the session", () => {
+  const p = new SseProvider("abcd1234", { name: "a", color: "red", canWrite: true });
+  const fake: any = { close() {} };
+  (p as any).es = fake;
+  try {
+    (p as any).onError(fake);
+    assert.equal((p as any).dead, false);
+    assert.notEqual((p as any).reconnectTimer, null);
+  } finally {
+    p.destroy();
+  }
+});

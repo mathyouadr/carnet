@@ -56,3 +56,33 @@ test("history preview: diagram source is escaped, whiteboard shows a marker only
   assert.ok(html.includes("&lt;img"));
   assert.ok(html.includes("Whiteboard"));
 });
+
+import { safeFileUrl, clampHeight, isSafeFilePath } from "../src/safe.ts";
+
+test("safeFileUrl: stored files and web addresses only, no dot segments", () => {
+  assert.equal(safeFileUrl("/files/abc/doc.pdf"), "/files/abc/doc.pdf");
+  assert.equal(safeFileUrl("https://a.fr/x.pdf"), "https://a.fr/x.pdf");
+  assert.equal(safeFileUrl("javascript:alert(1)"), null);
+  assert.equal(safeFileUrl("data:text/html,hi"), null);
+  assert.equal(safeFileUrl("/notes/p/abc"), null);
+  assert.equal(safeFileUrl(undefined), null);
+});
+
+test("file paths refuse traversal, encoded dots and backslashes", () => {
+  assert.equal(isSafeFilePath("/files/a/../../etc"), false);
+  assert.equal(isSafeFilePath("/files/a/%2e%2e/x"), false);
+  assert.equal(isSafeFilePath("/files/a/%2E/x"), false);
+  assert.equal(isSafeFilePath("/files/a/..\\x"), false);
+  assert.equal(isSafeFilePath("/files/a/..b/x.pdf"), true);
+  assert.equal(safeEmbed("/files/a/../.."), false);
+});
+
+test("clampHeight keeps a finite number in bounds and rejects the rest", () => {
+  assert.equal(clampHeight(420, 420), 420);
+  assert.equal(clampHeight(1e400, 420), 420);
+  assert.equal(clampHeight(NaN, 420), 420);
+  assert.equal(clampHeight("abc", 420), 420);
+  assert.equal(clampHeight(true, 420), 420);
+  assert.equal(clampHeight(-5, 420), 60);
+  assert.equal(clampHeight(1e9, 420), 2000);
+});

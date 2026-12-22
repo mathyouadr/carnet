@@ -12,6 +12,7 @@ import { Presence } from "../collab/Presence";
 import { colorFor, myName } from "../collab/identity";
 import { mayPostContent } from "../collab/saveGate";
 import { pendingCopy } from "./pendingCopy";
+import { latestGate } from "./latest";
 import { Copy, CopyFields, KeptStore, copyStamp, dropKept, keepCopy as keepKept, readKept, restorePlan } from "./copies";
 import { DatabaseView, announce, useChanged } from "../db/DatabaseView";
 import { PropValue } from "../db/Cell";
@@ -34,17 +35,20 @@ export function usePage(id: string | null) {
   current.current = id;
   // true while local edits are not on the server yet: a reload must not overwrite them
   const dirty = useRef(false);
+  // each load has a number: an answer to an older request (slower than a newer one) is dropped, never shown
+  const loads = useRef(latestGate()).current;
   const load = useCallback(async (remount = true, showError = true): Promise<boolean> => {
     if (!id) return false;
+    const mine = loads.start();
     try {
       const p = await api.get<Page>(`/api/pages/${id}`);
-      if (current.current !== id || dirty.current) return false;   // another page now, or edits in progress
+      if (!loads.isLatest(mine) || current.current !== id || dirty.current) return false;   // stale, another page, or edits in progress
       setPage(p);
       setError(null);
       if (remount) setVersion((v) => v + 1);
       return true;
     } catch (e: any) {
-      if (showError && current.current === id) setError(e.status === 404 ? 404 : -1);
+      if (showError && loads.isLatest(mine) && current.current === id) setError(e.status === 404 ? 404 : -1);
       return false;
     }
   }, [id]);
@@ -298,7 +302,11 @@ export function PageView({ pageId, editable, peek }: { pageId: string; editable:
       const headers = cp && p.content !== undefined ? { "X-Carnet-Collab": String(cp.epoch) } : undefined;
       const body: any = { ...p };
       if (p.content !== undefined && !headers) body.rev = rev.current;
-      api.postKeepalive(`/api/pages/${pageIdRef.current}`, body, headers);
+      // too big for keepalive (the browser would refuse it and the text would be lost): keep it as a local copy,
+      // offered on the next visit, the same as a copy kept after a refused save
+      if (!api.postKeepalive(`/api/pages/${pageIdRef.current}`, body, headers)) {
+        keepKept(kstore(), pageIdRef.current, { ...(p0.title !== undefined ? { title: p0.title } : {}), ...(p0.content !== undefined ? { content: p0.content } : {}) });
+      }
     };
     addEventListener("beforeunload", before);
     addEventListener("pagehide", before);

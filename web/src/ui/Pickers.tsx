@@ -3,6 +3,7 @@ import { loadFrimousseData, searchEmojis } from "@blocknote/core/emoji-data";
 import type { FrimousseEmojiData } from "@blocknote/core/emoji-data";
 import { LANG, t } from "../i18n";
 import { api, fileUrl } from "../api";
+import { readJSON, stringArray, writeJSON } from "../storage";
 
 let cache: Promise<FrimousseEmojiData> | null = null;
 function emojiData() {
@@ -18,7 +19,7 @@ export function EmojiPicker({ onPick, onRemove }: { onPick: (e: string) => void;
   const [cat, setCat] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { emojiData().then(setData); setTimeout(() => input.current?.focus(), 30); }, []);
-  const recent: string[] = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+  const recent = readJSON<string[]>(RECENT_KEY, [], stringArray);
   const list = useMemo(() => {
     if (!data) return [];
     const base = data.emojis.filter((e) => !e.countryFlag || q);
@@ -26,7 +27,7 @@ export function EmojiPicker({ onPick, onRemove }: { onPick: (e: string) => void;
     return cat === null ? base.slice(0, 600) : base.filter((e) => e.category === cat);
   }, [data, q, cat]);
   const pick = (e: string) => {
-    localStorage.setItem(RECENT_KEY, JSON.stringify([e, ...recent.filter((x) => x !== e)].slice(0, 24)));
+    writeJSON(RECENT_KEY, [e, ...recent.filter((x) => x !== e)].slice(0, 24));
     onPick(e);
   };
   return (
