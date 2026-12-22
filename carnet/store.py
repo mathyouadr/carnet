@@ -119,6 +119,28 @@ class Conflict(Exception):
         self.page = page
 
 
+class Taken(Exception):
+    """The client-chosen id of a new page is already used (a concurrent create won the race)."""
+
+
+MAX_DEPTH = 200        # levels of nesting: alive_ids() treats deeper pages as trashed, so creation refuses them
+MAX_BLOCK_DEPTH = 100  # nesting of a page's blocks: deeper content is refused before it is serialised
+
+
+def _within_depth(value, limit: int) -> bool:
+    """False when a JSON value nests deeper than ``limit`` (iterative: no recursion limit to hit)."""
+    stack = [(value, 1)]
+    while stack:
+        v, d = stack.pop()
+        if d > limit:
+            return False
+        if isinstance(v, dict):
+            stack.extend((x, d + 1) for x in v.values())
+        elif isinstance(v, list):
+            stack.extend((x, d + 1) for x in v)
+    return True
+
+
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-4] + "Z"
 
@@ -338,9 +360,19 @@ class Store:
     def _check_parent(self, parent_id, pid=None):
         if parent_id is None:
             return None
+        if not isinstance(parent_id, str):
+            raise Invalid("parent_id must be a page id")
         p = self._row(parent_id)
         if self._in_trash(parent_id):             # a page there would be invisible: refuse it
             raise Invalid("the parent page is in the trash")
+        depth, cur = 0, p                         # levels above the parent: a child would be one deeper
+        while cur["parent_id"] and depth <= MAX_DEPTH:
+            depth += 1
+            cur = self.q1("SELECT id, parent_id FROM pages WHERE id=?", (cur["parent_id"],))
+            if cur is None:
+                break
+        if depth >= MAX_DEPTH:
+            raise Invalid(f"pages can't be nested more than {MAX_DEPTH} levels deep")
         if pid:                                   # refuse cycles: the new parent can't be inside the page
             cur, seen = p, set()
             while cur is not None:
@@ -379,15 +411,19 @@ class Store:
         if not isinstance(position, (int, float)):
             position = self._next_position(parent_id)
         options = data.get("options") if isinstance(data.get("options"), dict) else {}
-        with self.tx():
-            self.x("INSERT INTO pages(id, parent_id, kind, title, icon, cover, content, props, schema, views, options, "
-                   "position, is_template, inline, text, created_at, updated_at) "
-                   "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (pid, parent_id, kind, str(data.get("title") or "")[:2000], str(data.get("icon") or "")[:200],
-                    str(data.get("cover") or "")[:2000], json.dumps(content), json.dumps(props), json.dumps(schema),
-                    json.dumps(views), json.dumps(options), position, 1 if data.get("is_template") else 0,
-                    1 if data.get("inline") else 0, md.to_text(content), ts, ts))
-            self._index(pid)
+        try:
+            with self.tx():
+                self.x("INSERT INTO pages(id, parent_id, kind, title, icon, cover, content, props, schema, views, "
+                       "options, position, is_template, inline, text, created_at, updated_at) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (pid, parent_id, kind, str(data.get("title") or "")[:2000], str(data.get("icon") or "")[:200],
+                        str(data.get("cover") or "")[:2000], json.dumps(content), json.dumps(props),
+                        json.dumps(schema), json.dumps(views), json.dumps(options), position,
+                        1 if data.get("is_template") else 0, 1 if data.get("inline") else 0, md.to_text(content),
+                        ts, ts))
+                self._index(pid)
+        except sqlite3.IntegrityError:                      # the check above ran outside this write: a race
+            raise Taken("this page id is already used")
         return self.page(pid)
 
     def update(self, pid, data: dict) -> dict:
@@ -507,7 +543,7 @@ class Store:
 
     def trash(self, pid) -> dict:
         self._row(pid)
-        self.x("UPDATE pages SET trashed_at=? WHERE id=?", (now(), pid))
+        self.x("UPDATE pages SET trashed_at=? WHERE id=? AND trashed_at IS NULL", (now(), pid))
         return {"ok": True}
 
     def restore(self, pid) -> dict:
@@ -674,6 +710,10 @@ class Store:
         return [(r["seq"], bytes(r["data"])) for r in
                 self.q("SELECT seq, data FROM collab WHERE page_id=? AND seq>? ORDER BY seq", (pid, seq))]
 
+    def collab_has(self, pid: str) -> bool:
+        """True when the page's log holds at least one entry (no need to load it)."""
+        return self.q1("SELECT 1 FROM collab WHERE page_id=? LIMIT 1", (pid,)) is not None
+
     def collab_compact(self, pid: str, upto: int, state: bytes) -> None:
         """Replace every entry up to ``upto`` by one entry holding ``state`` (at seq ``upto``)."""
         with self.tx():
@@ -763,6 +803,8 @@ class Store:
     def duplicate(self, pid, parent_id="__same__", as_template=None, title=None) -> dict:
         """Deep copy of a page and everything under it. Links inside the copied subtree follow the copy."""
         r = self._row(pid)
+        if self._in_trash(pid):                            # a copy would come back alive: refuse it
+            raise Invalid("the page is in the trash")
         ids = [pid] + self.descendants(pid, live=True)     # trashed pages are not revived by a copy
         mapping = {i: new_id() for i in ids}
         target_parent = r["parent_id"] if parent_id == "__same__" else (parent_id or None)
@@ -914,6 +956,8 @@ class Store:
             raise Invalid("content must be a list of blocks")
         if not all(isinstance(b, dict) for b in content):
             raise Invalid("each block must be an object")
+        if not _within_depth(content, MAX_BLOCK_DEPTH):
+            raise Invalid(f"blocks nested more than {MAX_BLOCK_DEPTH} levels deep")
         if len(json.dumps(content)) > 20_000_000:
             raise Invalid("page too large")
         return content

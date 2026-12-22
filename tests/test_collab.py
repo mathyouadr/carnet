@@ -49,7 +49,7 @@ class CollabHubTest(unittest.TestCase):
         return out
 
     def test_failed_join_leaves_no_subscriber_behind(self):
-        with mock.patch.object(self.s, "collab_since", side_effect=RuntimeError("disk")):
+        with mock.patch.object(self.s, "collab_has", side_effect=RuntimeError("disk")):
             with self.assertRaises(RuntimeError):
                 self.hub.join(self.pid, None, True, "ghost")
         a = self.join()

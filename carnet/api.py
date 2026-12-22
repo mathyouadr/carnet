@@ -40,7 +40,7 @@ import re
 
 from . import __version__, markdown as md, transfer
 from .mdfolders import MdFolders
-from .store import Conflict, Invalid, NotFound, Store
+from .store import Conflict, Invalid, NotFound, Store, Taken
 
 ID = r"([a-z0-9]{4,32})"
 
@@ -117,7 +117,9 @@ class API:
                     return 409, {"error": "this page was changed elsewhere", "page": e.page}
                 except Invalid as e:
                     return 400, {"error": str(e)}
-                except (ValueError, TypeError, KeyError) as e:
+                except Taken as e:
+                    return 409, {"error": str(e)}
+                except (ValueError, TypeError, KeyError, OverflowError) as e:
                     return 400, {"error": f"invalid request ({e})"}
         if any(rx.match(path) for _, rx, _ in self.routes):
             return 405, {"error": "method not allowed"}

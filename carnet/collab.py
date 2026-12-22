@@ -106,7 +106,7 @@ class CollabHub:
             if can_write and before is None:
                 sub.needs_snapshot = self._maybe_snapshot_locked(page_id)
             epoch = self.store.collab_epoch(page_id)           # store reads first: a failure leaves nothing registered
-            empty = not self.store.collab_since(page_id, 0)
+            empty = not self.store.collab_has(page_id)
             self._subs.setdefault(page_id, []).append(sub)
             after = self._saver_locked(page_id)
             sub.q.put(("hello", {"client": sub.id, "epoch": epoch, "saver": after, "empty": empty}))
@@ -143,7 +143,7 @@ class CollabHub:
             grant = self._grants.get(pid)
             if grant and grant[0] == epoch:
                 return False
-            if self.store.collab_since(pid, 0):
+            if self.store.collab_has(pid):
                 return False
             self._grants[pid] = (epoch, sub)
             return True
