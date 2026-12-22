@@ -1,11 +1,14 @@
 import json
 import threading
+import time
 import unittest
+from unittest import mock
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from carnet import grammar
 from tests.test_ai import ServerCase
+from tests.test_share_entry import ShareCase
 
 
 class FakeLT(BaseHTTPRequestHandler):
@@ -83,6 +86,69 @@ class GrammarTests(ServerCase):
         self.lt = None
         self.app.c.grammar_url = "http://127.0.0.1:9"
         self.assertEqual(self.raw("POST", "/api/grammar", {"text": "Je sui"})[0], 502)
+
+
+
+class SlowLT(FakeLT):
+    def do_POST(self):
+        time.sleep(0.4)
+        try:
+            super().do_POST()
+        except (BrokenPipeError, ConnectionResetError):      # the client gave up first: that's the point of the test
+            pass
+
+
+def serve(handler):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
+
+
+class OffsetsAndBudgetTests(unittest.TestCase):
+    def test_offsets_after_an_emoji_are_utf16_units(self):
+        # LanguageTool counts UTF-16 units: each emoji is 2 of them, 1 code point. The second chunk starts at 6.
+        httpd, url = serve(FakeLT)
+        try:
+            text = "\U0001F600\U0001F600\n\nJe sui"
+            ms = grammar.check(url, text, size=6)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        self.assertEqual(len(ms), 1)
+        units = text.encode("utf-16-le")
+        self.assertEqual(units[ms[0]["offset"] * 2:(ms[0]["offset"] + ms[0]["length"]) * 2].decode("utf-16-le"), "sui")
+        self.assertEqual(ms[0]["offset"], 9)
+
+    def test_whole_check_has_a_total_time_budget(self):
+        httpd, url = serve(SlowLT)
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(Exception):
+                grammar.check(url, "a\n\n" * 5, total=0.5, size=3)
+            self.assertLess(time.monotonic() - t0, 1.5)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
+class GuestGrammarTests(ShareCase):
+    def setUp(self):
+        super().setUp()
+        self.lt, url = serve(FakeLT)
+        self.app.c.grammar_url, self.app.c.grammar_lang = url, "fr"
+
+    def tearDown(self):
+        self.lt.shutdown()
+        self.lt.server_close()
+        super().tearDown()
+
+    def test_guest_text_is_capped_at_20000_characters(self):
+        self.assertEqual(self.edit("POST", "/api/grammar", {"text": "x" * 20001})[0], 413)
+        self.assertEqual(self.edit("POST", "/api/grammar", {"text": "Je sui"})[0], 200)
+
+    def test_guest_checks_are_limited_in_concurrency(self):
+        with mock.patch("carnet.share.GRAMMAR_SLOTS", threading.Semaphore(0)):
+            self.assertEqual(self.edit("POST", "/api/grammar", {"text": "Je sui"})[0], 429)
 
 
 if __name__ == "__main__":

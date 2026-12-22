@@ -18,6 +18,7 @@ import urllib.parse
 from http import HTTPStatus
 
 from . import __version__
+from . import grammar
 from . import markdown as md
 from . import server as srv
 from .api import dumps
@@ -27,6 +28,8 @@ from .store import Invalid, _loads
 log = logging.getLogger("carnet")
 MB = 1024 * 1024
 MAX_GUEST_JSON = 8 * MB                       # a guest's JSON body (page content included)
+GUEST_GRAMMAR_MAX = 20_000                    # characters a guest may spell-check in one request
+GRAMMAR_SLOTS = threading.Semaphore(2)       # guest spelling checks running at once (one shared grammar server)
 PAGE_REF_TYPES = ("pageMention", "pageLink", "database")   # content nodes that point at a page by props.pageId
 
 
@@ -902,6 +905,27 @@ class ShareHandler(srv.Handler):
             status, out = ShareAPI(self, share).handle(method, rest, query, body)
             return self.json(status, out)
         return self.json(404, {"error": "not found"})
+
+    def grammar_check(self):
+        """A guest's spelling check: the owner's rules, a shorter text, a bounded total time, few at once."""
+        body = self._guest_body()
+        text, lang = body.get("text"), body.get("language") or self.app.c.grammar_lang
+        if not isinstance(text, str) or not isinstance(lang, str):
+            return self.json(400, {"error": "text_expected"})
+        if len(text) > GUEST_GRAMMAR_MAX:
+            return self.json(413, {"error": "too_large"})
+        if lang not in grammar.LANGS and lang != self.app.c.grammar_lang:
+            return self.json(400, {"error": "language"})
+        if not GRAMMAR_SLOTS.acquire(blocking=False):
+            return self.json(429, {"error": "busy"}, headers={"Retry-After": "5"})
+        try:
+            matches = grammar.check(self.app.c.grammar_url, text, lang)
+        except Exception as e:                           # server down, over the time budget, bad answer
+            log.warning("grammar check failed: %s", e)
+            return self.json(502, {"error": "grammar_unavailable"})
+        finally:
+            GRAMMAR_SLOTS.release()
+        return self.json(200, {"matches": matches})
 
     def _file(self, share, rest):
         fid = rest.split("/")[2]
