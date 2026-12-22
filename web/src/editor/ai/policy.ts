@@ -20,6 +20,30 @@ export function canReplace(s: { rewrite: boolean; partial: boolean; stale: boole
   return s.rewrite && !s.partial && !s.stale;
 }
 
+/** Stop clicked during a request: the answer is partial only when the stream itself was cut. Once the stream has
+ *  ended (the rewrite is still being worked out), the answer is complete. */
+export function stopOutcome(streamEnded: boolean, answer: string): { partial: boolean; phase: "done" | "choose" } {
+  return { partial: !streamEnded && !!answer, phase: answer ? "done" : "choose" };
+}
+
+/** Runs one call at a time: a call made while another one runs is dropped (resolves false). For double sends,
+ *  where a state flag would still read "idle" in the same tick. */
+export function singleFlight() {
+  let busy = false;
+  return {
+    async run(fn: () => Promise<unknown>): Promise<boolean> {
+      if (busy) return false;
+      busy = true;
+      try {
+        await fn();
+        return true;
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
+
 /** Identity of the blocks an answer is about: ids and content (a count would miss edits). */
 export function fingerprint(blocks: any[]): string {
   return JSON.stringify(blocks);

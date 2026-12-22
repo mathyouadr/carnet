@@ -12,6 +12,7 @@ import json
 import os
 import queue
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -48,6 +49,7 @@ HISTORY_CHARS = 4000        # per kept message
 KEEPALIVE_S = 15.0          # idle seconds before a keepalive goes to the browser
 DEFAULT_DEADLINE_S = 180
 DEFAULT_MAX_CONCURRENT = 4
+DEFAULT_RATE_PER_MIN = 30   # AI requests per minute and per client address (CARNET_AI_RATE_PER_MIN)
 
 SYSTEM = """You are the writing assistant inside Carnet, a Notion-like notes app.
 Rules:
@@ -110,7 +112,7 @@ def build_layout_messages(*, title: str, blocks: list, extra_system: str = "") -
         bid = str(b.get("id") or "")
         if not bid or not re.fullmatch(r"[\w-]{1,64}", bid):
             raise ValueError("bad block id")
-        kind = str(b.get("type") or "paragraph")[:24]
+        kind = re.sub(r"[^A-Za-z0-9 ]", "", str(b.get("type") or "paragraph"))[:24].strip() or "paragraph"
         if kind == "heading":
             kind = "heading " + str(int(b.get("level") or 1))
         if b.get("bold"):
@@ -184,6 +186,11 @@ def release() -> None:
 def max_concurrent() -> int:
     """Upstream requests allowed at once (CARNET_AI_MAX_CONCURRENT)."""
     return max(1, _env_int("CARNET_AI_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT))
+
+
+def rate_per_min() -> int:
+    """AI requests per minute from one client address (CARNET_AI_RATE_PER_MIN)."""
+    return max(1, _env_int("CARNET_AI_RATE_PER_MIN", DEFAULT_RATE_PER_MIN))
 
 
 _TAG = re.compile(r"<\s*/?\s*(?:page|selection|notes|blocks)\b", re.IGNORECASE)
@@ -276,6 +283,7 @@ def iter_deltas(lines: Iterable[bytes], heartbeats: bool = False, deadline: floa
     or yielded as "" with `heartbeats` (so the relay writes something and notices a client that left).
     Errors: a stream without ``[DONE]``, a non-JSON data line, an error object, a ``length`` finish (cut answer),
     or `deadline` (monotonic time) passed."""
+    got_text = False
     for raw in lines:
         if deadline is not None and time.monotonic() > deadline:
             raise UpstreamError("deadline")
@@ -299,6 +307,7 @@ def iter_deltas(lines: Iterable[bytes], heartbeats: bool = False, deadline: floa
             ch = ch or {}
             text = (ch.get("delta") or {}).get("content")
             if isinstance(text, str) and text:
+                got_text = True
                 yield text
             elif heartbeats:
                 yield ""
@@ -307,17 +316,24 @@ def iter_deltas(lines: Iterable[bytes], heartbeats: bool = False, deadline: floa
                 raise UpstreamError("truncated")
             if reason == "content_filter":
                 raise UpstreamError("filtered")
+            if reason == "stop" and got_text:     # a finished answer; some endpoints never send [DONE]
+                return
     raise UpstreamError("interrupted")
 
 
-def stream_chat(cfg, messages: list[dict], session_id: str, model: str | None = None) -> Generator[str, None, None]:
-    """Text deltas from the endpoint; "" = keepalive (no text, but the relay should write to detect a gone client)."""
+def stream_chat(cfg, messages: list[dict], session_id: str, model: str | None = None,
+                stop: threading.Event | None = None) -> Generator[str, None, None]:
+    """Text deltas from the endpoint; "" = keepalive (no text, but the relay should write to detect a gone client).
+
+    A watchdog ends the read at the deadline, or as soon as `stop` is set (the browser left): it shuts the socket
+    down, so a blocked read returns at once, whatever the upstream sends (a byte at a time, or nothing)."""
     body = json.dumps({"model": model or cfg.ai_model, "messages": messages, "stream": True}).encode()
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream", "X-Hermes-Session-Id": session_id}
     if cfg.ai_key:
         headers["Authorization"] = "Bearer " + cfg.ai_key
     req = urllib.request.Request(cfg.ai_url + "/chat/completions", data=body, method="POST", headers=headers)
     deadline = time.monotonic() + deadline_s()
+    stop = stop or threading.Event()
     try:
         resp = urllib.request.urlopen(req, timeout=cfg.ai_timeout)
     except urllib.error.HTTPError as e:
@@ -325,22 +341,56 @@ def stream_chat(cfg, messages: list[dict], session_id: str, model: str | None = 
         raise UpstreamError("upstream_http", status=e.code) from None
     except (urllib.error.URLError, OSError, ValueError):
         raise UpstreamError("unreachable") from None
+    finished = threading.Event()
+    expired = threading.Event()
+
+    def watchdog():
+        while not finished.is_set():
+            if stop.is_set():
+                break
+            if time.monotonic() >= deadline:
+                expired.set()
+                break
+            finished.wait(0.1)
+        if not finished.is_set():
+            _shut_socket(resp)
+
+    threading.Thread(target=watchdog, name="carnet-ai-watchdog", daemon=True).start()
     try:
         try:
             yield from iter_deltas(resp, heartbeats=True, deadline=deadline)
+        except UpstreamError:
+            if expired.is_set():                  # the cut came from the watchdog: the deadline, not a dropped line
+                raise UpstreamError("deadline") from None
+            raise
         except (OSError, ValueError, http.client.HTTPException):    # e.g. IncompleteRead: chunked body cut
+            if expired.is_set():
+                raise UpstreamError("deadline") from None
             raise UpstreamError("interrupted") from None
     finally:
+        finished.set()
         resp.close()
 
 
-def relay(gen: Iterable[str], interval: float | None = None) -> Iterator[str]:
+def _shut_socket(resp) -> None:
+    """Close the connection under a read blocked in another thread (resp.close() would wait for that read)."""
+    try:
+        resp.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+    except (AttributeError, OSError):
+        pass
+
+
+def relay(gen: Iterable[str], interval: float | None = None, stop: threading.Event | None = None,
+          on_exit=None) -> Iterator[str]:
     """Run `gen` in a thread and yield its items; "" when `interval` seconds pass with nothing from upstream,
     so the browser gets a keepalive while the model is silent. Errors of `gen` are re-raised here.
-    Closing the result tells the thread to stop at its next item."""
+
+    The thread starts now. `on_exit` runs when the thread itself ends (the upstream read is over): that is when a
+    slot may be given back. Closing the result sets `stop`, so the thread ends at its next item (and stream_chat
+    closes the upstream connection, see there)."""
     wait = KEEPALIVE_S if interval is None else interval
     q: queue.Queue = queue.Queue()
-    stop = threading.Event()
+    stop = stop or threading.Event()
 
     def pump():
         try:
@@ -355,8 +405,14 @@ def relay(gen: Iterable[str], interval: float | None = None) -> Iterator[str]:
             close = getattr(gen, "close", None)
             if close:
                 close()
+            if on_exit:
+                on_exit()
 
     threading.Thread(target=pump, name="carnet-ai-pump", daemon=True).start()
+    return _drain(q, stop, wait)
+
+
+def _drain(q: queue.Queue, stop: threading.Event, wait: float) -> Iterator[str]:
     try:
         while True:
             try:

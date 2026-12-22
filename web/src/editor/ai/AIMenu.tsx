@@ -12,7 +12,7 @@ import { t } from "../../i18n";
 import { sanitize } from "../sanitize";
 import { aiBlocks, aiStream, AIError } from "./stream";
 import type { AIMessage, AIRequest } from "./stream";
-import { askedText, canReplace, fingerprint, historyFor, selectionTooLong } from "./policy";
+import { askedText, canReplace, fingerprint, historyFor, selectionTooLong, stopOutcome } from "./policy";
 import { mergeBlocks, removalStats, destructive } from "./merge";
 import type { Hunk } from "./merge";
 import { mdPreview, mdText, stripFence, wordDiff } from "./text";
@@ -66,7 +66,7 @@ export function localError(e: any): string {
     if (e.code === "upstream_http") return t("AI server error ({code})").replace("{code}", String(e.status ?? "?"));
     return t(AI_ERRORS[e.code] || "AI request failed");
   }
-  if (e instanceof TypeError) return t("AI server unreachable");     // fetch could not reach the server
+  if (e instanceof TypeError) return t("AI request failed");     // a bug, not the network (see stream.ts)
   if (typeof e?.message === "string" && Object.prototype.hasOwnProperty.call(AI_ERRORS, e.message))
     return t(AI_ERRORS[e.message]);
   return typeof e?.message === "string" ? e.message : String(e);     // already in the UI language
@@ -95,6 +95,7 @@ export function AIMenu({ editor, pageId, blockIds, hasSelection, onClose }: {
   const [plan, setPlan] = useState<{ hunks: Hunk[]; removed: number; total: number; wipe: boolean } | null>(null);
   const [last, setLast] = useState<{ command: string; prompt: string; history: AIMessage[]; rewrite: boolean } | null>(null);
   const ctrl = useRef<AbortController | null>(null);
+  const streamEnded = useRef(false);                   // the answer has fully arrived (only the rewrite check may still run)
   const snap = useRef("");                             // the blocks the answer is about (ids + content)
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -148,11 +149,13 @@ export function AIMenu({ editor, pageId, blockIds, hasSelection, onClose }: {
     snap.current = fingerprint(blocksNow());
     setPhase("stream");
     let text = "";
+    streamEnded.current = false;
     try {
       await aiStream(buildRequest(command, prompt, kept), {
         onSelection: (md) => setSelMd(md),
         onDelta: (d) => { text += d; setAnswer(text); },
       }, c.signal);
+      streamEnded.current = true;
       if (c.signal.aborted) return;
       if (!stripFence(text)) throw new Error(t("Empty answer"));
       if (rewrite) {                                   // what Replace would really change, worked out once the answer is complete
@@ -271,7 +274,10 @@ export function AIMenu({ editor, pageId, blockIds, hasSelection, onClose }: {
           {phase === "done" && error && <div className="cn-ai-error">{error}</div>}
           <div className="cn-ai-actions">
             {phase === "stream" && (
-              <button type="button" className="cn-ai-btn" onClick={() => { ctrl.current?.abort(); setPartial(!!answer); setPhase(answer ? "done" : "choose"); }}>
+              <button type="button" className="cn-ai-btn" onClick={() => {
+                const o = stopOutcome(streamEnded.current, answer);
+                ctrl.current?.abort(); setPartial(o.partial); setPhase(o.phase);
+              }}>
                 <Square size={14} />{t("Stop")}
               </button>
             )}

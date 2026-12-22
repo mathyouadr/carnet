@@ -7,7 +7,7 @@ import { t } from "../../i18n";
 import { sanitize } from "../sanitize";
 import { aiBlocks, aiChatStream, AIError } from "./stream";
 import type { AIMessage } from "./stream";
-import { historyFor } from "./policy";
+import { historyFor, singleFlight } from "./policy";
 import { mdPreview, stripFence } from "./text";
 import { chatHtml } from "./chatMd";
 
@@ -15,8 +15,7 @@ const MODEL_KEY = "carnet:chat-model";
 
 function errText(e: any): string {
   if (e instanceof AIError) return e.code === "too_many_requests" ? t("Too many AI requests at the moment, try again shortly") : t("AI request failed");
-  if (e instanceof TypeError) return t("AI server unreachable");
-  return t("AI request failed");
+  return t("AI request failed");                      // only a failed fetch is "unreachable" (stream.ts)
 }
 
 export function ChatPanel({ editor, pageId, canInsert, onClose }: { editor: any; pageId: string; canInsert: boolean; onClose: () => void }) {
@@ -39,9 +38,13 @@ export function ChatPanel({ editor, pageId, canInsert, onClose }: { editor: any;
   useEffect(() => { field.current?.focus(); }, []);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs]);
 
+  const flight = useRef(singleFlight());              // synchronous: a second send in the same tick is dropped
   const send = async () => {
     const message = input.trim();
     if (!message || busy) return;
+    await flight.current.run(() => ask(message));
+  };
+  const ask = async (message: string) => {
     const history = historyFor(msgs);
     setMsgs((m) => [...m, { role: "user", content: message }, { role: "assistant", content: "" }]);
     setInput(""); setError(""); setBusy(true);

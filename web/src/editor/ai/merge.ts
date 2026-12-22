@@ -6,6 +6,8 @@
 export type Hunk = { remove: any[]; insert: any[]; after: string | null };   // `after`: id of the old block the insertion follows (null = at the start)
 
 const isText = (b: any) => Array.isArray(b?.content);
+// A block with a non-text descendant (image, file, database…) is never removed: removing it would take them too.
+const holdsNonText = (b: any): boolean => (b?.children || []).some((c: any) => !isText(c) || holdsNonText(c));
 
 function plain(b: any): string {
   const own = Array.isArray(b?.content)
@@ -37,7 +39,7 @@ export function mergeBlocks(oldBlocks: any[], newBlocks: any[]): Hunk[] {
   while (i < n || j < m) {
     if (i < n && j < m && a[i] === b[j]) { flush(); after = oldBlocks[i].id; i++; j++; }
     else if (j < m && (i >= n || dp[i][j + 1] >= dp[i + 1][j])) { hunk().insert.push(newBlocks[j]); j++; }
-    else { const o = oldBlocks[i]; if (isText(o)) hunk().remove.push(o); else flush(); after = o.id; i++; }
+    else { const o = oldBlocks[i]; if (isText(o) && !holdsNonText(o)) hunk().remove.push(o); else flush(); after = o.id; i++; }
   }
   flush();
   return hunks;

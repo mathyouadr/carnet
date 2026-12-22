@@ -44,3 +44,12 @@ test("a translation (everything replaced by as much text) is not destructive", (
   assert.equal(removalStats(old, h).removed, 3);
   assert.ok(!destructive(removalStats(old, h)));
 });
+
+test("a text block holding a non-text child (image, file) is kept, its child is never removed with it", () => {
+  const img = { id: "img1", type: "image", props: {}, content: undefined, children: [] };
+  const toggle = { id: "tg1", type: "toggleListItem", props: {}, content: [{ type: "text", text: "Titre", styles: {} }], children: [img] };
+  const old = [p("1", "Phrase A"), toggle, p("2", "Phrase B")];
+  const h = mergeBlocks(old, [p("x", "Phrase A reformulée"), p("y", "Titre"), p("z", "Phrase B")]);
+  assert.ok(!h.some((hk) => hk.remove.some((b: any) => b.id === "tg1")), "toggle with an image was removed");
+  assert.ok(!h.some((hk) => hk.remove.some((b: any) => b.id === "img1")));
+});
