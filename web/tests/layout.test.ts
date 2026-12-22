@@ -70,3 +70,14 @@ test("role colours: definitions green, chapters red", () => {
   assert.equal(ROLE_COLORS.definition, "green");
   assert.equal(ROLE_COLORS.chapter, "red");
 });
+
+test("a block that vanished while the model was answering is skipped, the others are still laid out", () => {
+  const blocks: Record<string, any> = { a: para("a", txt("Chapitre")), b: para("b", txt("Section")) };
+  // "gone" was deleted during the request: find() no longer knows it
+  const ups = planLayout([
+    { id: "gone", level: 1, role: "chapter" },
+    { id: "a", level: 1, role: "chapter" },
+    { id: "b", level: 2, role: "section" },
+  ], (id) => blocks[id]);
+  assert.deepEqual(ups.map((u) => u.id), ["a", "b"]);
+});
