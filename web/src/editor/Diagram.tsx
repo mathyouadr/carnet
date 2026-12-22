@@ -130,7 +130,9 @@ export const DiagramBlock = createReactBlockSpec(
         setEditing(true);
       };
       return (
-        <div ref={box} className={`cn-diagram ${editing ? "editing" : ""}`} onClick={open} contentEditable={false}>
+        <div ref={box} className={`cn-diagram ${editing ? "editing" : ""}`} onClick={open} contentEditable={false}
+          role="button" tabIndex={0} aria-label={t("Edit the diagram")}
+          onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); open(e as any); } }}>
           {code.trim() ? <Drawing code={code} enabled={seen} />
             : <span className="cn-muted">⎇ {t("Empty diagram")} — {t("Click to edit")}</span>}
           {editing && anchor && (

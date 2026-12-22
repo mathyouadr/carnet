@@ -39,7 +39,12 @@ function Overlay({ data, readOnly, onSave, onClose }: { data: string; readOnly: 
   }, []);
   const close = () => { flush(); onClose(); if (!popped.current) { popped.current = true; history.back(); } };
   return createPortal(
-    <div className="cn-wb-full" onKeyDown={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+    <div className="cn-wb-full" role="dialog" aria-modal="true" aria-label={t("Whiteboard")}
+      onKeyDown={(e) => {
+        // Escape closes the board, unless the key goes to Excalidraw (its own canvas: it cancels its tools and menus)
+        if (e.key === "Escape" && !(e.target as HTMLElement).closest?.(".excalidraw")) { e.preventDefault(); close(); }
+        e.stopPropagation();
+      }} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       <div className="cn-wb-bar">
         <span>{readOnly ? t("Whiteboard") : t("Whiteboard · saved automatically")}</span>
         <button type="button" className="cn-btn primary sm" onClick={close}>{readOnly ? t("Close") : t("Done")}</button>
@@ -63,7 +68,9 @@ export const WhiteboardBlock = createReactBlockSpec(
       const data = block.props.data as string;
       const editable = editor.isEditable;
       return (
-        <div className="cn-wb" contentEditable={false} onClick={() => setOpen(true)}>
+        <div className="cn-wb" contentEditable={false} onClick={() => setOpen(true)}
+          role="button" tabIndex={0} aria-label={t("Open the whiteboard")}
+          onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); setOpen(true); } }}>
           {data ? <Preview data={data} />
             : <span className="cn-muted">✎ {editable ? t("Empty whiteboard") + " — " + t("Click to draw") : t("Empty whiteboard")}</span>}
           {open && (editable || data) && (
