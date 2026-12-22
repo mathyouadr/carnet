@@ -48,6 +48,8 @@ COLLAB_RX = re.compile(r"/api/collab/([a-z0-9]{4,32})((?:/(?:update|awareness|in
 PAGE_RX = re.compile(r"/api/pages/([a-z0-9]{4,32})")
 MOVE_RX = re.compile(r"/api/pages/[a-z0-9]{4,32}/(?:move|restore)")
 VERSION_RESTORE_RX = re.compile(r"/api/versions/(\d+)/restore")
+DIGITS_RX = re.compile(r"[0-9]+")   # ASCII only: str.isdigit() also accepts '²' and int() then fails
+LOGIN_MAX_BODY = 4096               # a password is a short JSON object: nothing else is read on /api/login
 SAFE_INLINE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "application/pdf",
                "video/mp4", "video/webm", "video/ogg", "audio/mpeg", "audio/ogg", "audio/wav", "audio/mp4",
                "audio/flac", "audio/x-wav", "text/plain"}
@@ -83,7 +85,7 @@ def parse_range(header: str, size: int):
     if not header.startswith("bytes=") or "," in header:
         return None
     a, dash, b = header[6:].strip().partition("-")
-    if not dash or (a and not a.isdigit()) or (b and not b.isdigit()) or (not a and not b):
+    if not dash or (a and not DIGITS_RX.fullmatch(a)) or (b and not DIGITS_RX.fullmatch(b)) or (not a and not b):
         return None
     if size == 0:
         return False
@@ -150,8 +152,8 @@ class App:
         try:
             exp, sig = value.split(".", 1)
             good = hmac.new(self.secret, exp.encode(), hashlib.sha256).hexdigest()
-            return hmac.compare_digest(sig, good) and int(exp) > time.time()
-        except (ValueError, AttributeError):
+            return hmac.compare_digest(sig.encode(), good.encode()) and int(exp) > time.time()
+        except (ValueError, AttributeError):          # compare_digest refuses non-ASCII str: compare bytes
             return False
 
     def check_token(self, tok: str) -> bool:
@@ -305,10 +307,10 @@ class Handler(BaseHTTPRequestHandler):
             left -= len(chunk)
             yield chunk
 
-    def _copy_body(self, sink, limit):
+    def _copy_body(self, sink, limit, extra=DRAIN_EXTRA):
         """Copy the request body into `sink`. Over `limit` bytes the rest is read and dropped (up to 64 MB more)
         so that the client can read the 413 instead of a broken pipe; beyond that the connection is closed."""
-        hard = limit + DRAIN_EXTRA
+        hard = limit + extra
         total, refused = 0, False
         try:
             for piece in self._pieces():
@@ -326,9 +328,9 @@ class Handler(BaseHTTPRequestHandler):
         if refused:
             raise ValueError("too large")
 
-    def read_raw(self, limit):
+    def read_raw(self, limit, extra=DRAIN_EXTRA):
         sink = io.BytesIO()
-        self._copy_body(sink, limit)
+        self._copy_body(sink, limit, extra)
         return sink.getvalue()
 
     def read_to_file(self, limit) -> Path:
@@ -346,11 +348,14 @@ class Handler(BaseHTTPRequestHandler):
             raise
         return path
 
-    def read_body(self):
-        raw = self.read_raw(MAX_JSON)
+    def read_body(self, limit=MAX_JSON, extra=DRAIN_EXTRA):
+        raw = self.read_raw(limit, extra)
         if not raw:
             return {}
-        data = json.loads(raw, parse_constant=_no_constant)
+        try:
+            data = json.loads(raw, parse_constant=_no_constant)
+        except RecursionError:                         # too deeply nested to parse: a bad request, not a crash
+            raise ValueError("JSON nested too deeply")
         if not isinstance(data, dict):
             raise ValueError("JSON object expected")
         return data
@@ -713,17 +718,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(400, {"error": "since: a number is expected"})
         name = " ".join(str(query.get("name") or "").split())[:64]
         can_write = share is None or share["kind"] == "edit"
-        sub = hub.join(pid, share["id"] if share else None, can_write, name)
-        if share is not None:
-            # the token was checked before the join: a revoke or a move in between found no subscriber to close
-            state = self._share_state(pid, share)
-            if state is not None:
-                hub.close_where(lambda s: s is sub, state)
+        sub = None
         try:
+            sub = hub.join(pid, share["id"] if share else None, can_write, name)
+            if share is not None:
+                # the token was checked before the join: a revoke or a move in between found no subscriber to close
+                state = self._share_state(pid, share)
+                if state is not None:
+                    hub.close_where(lambda s: s is sub, state)
             if sub.needs_snapshot:
                 with store.tx():
                     store._snapshot(store._row(pid))           # the history floor before a live session
             self.close_connection = True
+            # a client that stops reading blocks the writes: after 3 missed heartbeats the stream is dropped
+            self.connection.settimeout(SSE_PING * 3)
             self.send_response(200)
             for k, v in (("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-store"),
                          ("X-Accel-Buffering", "no"), ("X-Content-Type-Options", "nosniff")):
@@ -733,7 +741,8 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:                                       # the client went away (broken pipe, reset, timeout)
             pass
         finally:
-            hub.leave(sub)
+            if sub is not None:
+                hub.leave(sub)
         return None
 
     def _pump(self, sub, pid, since):
@@ -1137,10 +1146,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(429, {"error": "too many attempts, wait 5 minutes"})
         if self.cross_site():
             return self.json(403, {"error": "cross-site request refused"})
+        declared = self.headers.get("Content-Length") or "0"
+        if declared.isdigit() and int(declared) > LOGIN_MAX_BODY:
+            self.close_connection = True                 # refused before reading: the client gets the 413 at once
+            return self.json(413, {"error": "request body too large"})
         try:
-            body = self.read_body()
-        except ValueError:
-            return self.json(400, {"error": "invalid body"})
+            body = self.read_body(LOGIN_MAX_BODY, extra=LOGIN_MAX_BODY)
+        except ValueError as e:
+            return self.body_error(e)
         if not self.app.protected:
             return self.json(200, {"ok": True})
         if not hmac.compare_digest(str(body.get("password") or "").encode(), self.app.c.password.encode()):
