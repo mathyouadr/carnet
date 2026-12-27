@@ -53,6 +53,12 @@ button[aria-busy="true"]::before {
   content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; vertical-align: -1px;
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite;
 }
+.lan { margin-top: 14px; }
+.lan > button { width: 100%; }
+.lan .muted { font-size: 13.5px; margin: 10px 0 0; }
+#found { list-style: none; margin: 0; padding: 0; }
+#found li { margin-top: 8px; }
+#found button { width: 100%; height: auto; min-height: 36px; padding-block: 7px; user-select: none; }
 .hint { color: var(--fg-3); font-size: 12.5px; margin: 22px 0 0; min-height: 1em; }
 .spinner {
   width: 22px; height: 22px; margin: 8px auto 0; border-radius: 50%;

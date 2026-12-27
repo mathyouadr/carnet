@@ -44,6 +44,11 @@ On first launch, enter the address of your server as you open it in the
 browser, for example `192.168.1.10:8044` or `https://notes.example.org`.
 A copied page link also works. The app checks `/healthz` before saving.
 
+**Search the network** finds the server for you: it probes the local `/24`
+(and this computer) over `http` on ports 8044, 8042, 8080 and 80, at `/` and
+`/notes`, and lists what answers like Carnet. It only runs when you click it.
+A server elsewhere (other port, https only, another subnet, VPN) has to be typed.
+
 ## Use
 
 | | |

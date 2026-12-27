@@ -222,6 +222,17 @@ async fn connect(app: AppHandle, window: WebviewWindow, address: String) -> Resu
     })
 }
 
+/// "Search the network": only ever started by the user from the start screen.
+#[tauri::command]
+async fn discover() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        use core::discover::{hosts, local_addresses, scan, PORTS};
+        scan(&hosts(&local_addresses()), &PORTS)
+    })
+    .await
+    .map_err(|_| "unreachable".to_string())
+}
+
 /// Leave the settings screen without changing anything.
 #[tauri::command]
 fn back(app: AppHandle, window: WebviewWindow) {
@@ -415,7 +426,7 @@ fn main() {
             shell: Mutex::new(None),
             shown: AtomicBool::new(false),
         })
-        .invoke_handler(tauri::generate_handler![boot, connect, back])
+        .invoke_handler(tauri::generate_handler![boot, connect, discover, back])
         .setup(|app| {
             let handle = app.handle();
             let saved = load_settings(handle)

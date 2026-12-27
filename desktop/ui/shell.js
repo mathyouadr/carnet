@@ -1,5 +1,5 @@
 // Start screen of the desktop app: ask for the server, or explain why it can't be reached.
-// Talks to Rust through three commands: boot, connect, back.
+// Talks to Rust through four commands: boot, connect, discover, back.
 "use strict";
 
 const FR = {
@@ -9,6 +9,11 @@ const FR = {
     "Saisissez l'adresse de votre serveur Carnet, telle que vous l'ouvrez dans le navigateur.",
   "Server address": "Adresse du serveur",
   "Cancel": "Annuler",
+  "Search the network": "Chercher sur le réseau",
+  "Searching…": "Recherche en cours…",
+  "Server found: click to connect.": "Serveur trouvé : cliquez pour vous connecter.",
+  "No Carnet server found on this network. Enter its address above.":
+    "Aucun serveur Carnet trouvé sur ce réseau. Saisissez son adresse ci-dessus.",
   "Connect": "Se connecter",
   "Tip: press Ctrl+, in Carnet to come back here.": "Astuce : dans Carnet, Ctrl+, ramène à cet écran.",
   "Carnet can't be reached": "Carnet est injoignable",
@@ -118,6 +123,41 @@ async function retry() {
     busy(button, false);
   }
 }
+
+function note(msg) {
+  const el = $("#found-note");
+  el.textContent = msg;
+  el.hidden = !msg;
+}
+
+$("#scan").addEventListener("click", async () => {
+  const button = $("#scan");
+  $("#found").replaceChildren();
+  note(t("Searching…"));
+  busy(button, true);
+  let servers = [];
+  try {
+    servers = await invoke("discover");
+  } catch {
+    // same message as an empty result
+  } finally {
+    busy(button, false);
+  }
+  note(t(servers.length ? "Server found: click to connect." : "No Carnet server found on this network. Enter its address above."));
+  for (const server of servers) {
+    const choice = document.createElement("button");
+    choice.type = "button";
+    choice.className = "ghost server";
+    choice.textContent = server;
+    choice.addEventListener("click", () => {
+      $("#address").value = server;
+      $("#connect").requestSubmit();
+    });
+    const item = document.createElement("li");
+    item.append(choice);
+    $("#found").append(item);
+  }
+});
 
 $("#connect").addEventListener("submit", async (e) => {
   e.preventDefault();

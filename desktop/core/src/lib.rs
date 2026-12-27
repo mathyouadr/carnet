@@ -6,6 +6,8 @@
 //!   somewhere: stay in the window, open the system browser, open the app
 //!   settings, or nothing.
 
+pub mod discover;
+
 use url::Url;
 
 /// Address the Carnet page navigates to when the user presses Ctrl+, (the
