@@ -1,6 +1,6 @@
 [package]
 name = "carnet-desktop"
-version = "0.2.1"
+version = "0.3.0"
 description = "Carnet desktop app: a native window for your Carnet server"
 license = "AGPL-3.0-or-later"
 edition = "2021"

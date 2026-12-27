@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn hosts_cover_each_private_subnet_once() {
-        let ips = [Ipv4Addr::new(192, 168, 1, 46), Ipv4Addr::new(192, 168, 1, 7), Ipv4Addr::new(8, 8, 8, 8)];
+        let ips = [Ipv4Addr::new(192, 168, 1, 10), Ipv4Addr::new(192, 168, 1, 7), Ipv4Addr::new(8, 8, 8, 8)];
         let h = hosts(&ips);
         assert_eq!(h.len(), 255);
         assert!(h.contains(&Ipv4Addr::new(192, 168, 1, 254)));
